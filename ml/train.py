@@ -1,6 +1,8 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["lightgbm>=4.3", "pandas>=2.2", "numpy>=1.26", "scikit-learn>=1.4"]
+# [tool.uv]
+# exclude-newer = "2026-12-01T00:00:00Z"
 # ///
 """Train and evaluate the launch-option model on ProtonDB reports.
 
@@ -53,8 +55,11 @@ VALID_START = dt.datetime(2026, 3, 1).timestamp()
 TEST_START = dt.datetime(2026, 6, 1).timestamp()
 TEST_END = math.inf   # --test-end bounds the test window, for re-measuring on an earlier one
 A_ENGINE, A_GAME, A_GV = 50.0, 15.0, 8.0   # shrinkage pseudo-counts (in decayed-report units)
+# deterministic + a fixed seed: the same inputs give the same model on any thread count (CI's
+# 4 cores and a 16-core desktop disagreed by several gate hits without them).
 GBM = dict(n_estimators=400, learning_rate=0.05, num_leaves=31, min_child_samples=50,
-           subsample=0.8, subsample_freq=1, colsample_bytree=0.9, reg_lambda=1.0, verbose=-1)
+           subsample=0.8, subsample_freq=1, colsample_bytree=0.9, reg_lambda=1.0, verbose=-1,
+           deterministic=True, force_col_wise=True, random_state=0)
 MODEL_FLAGS = [f for f, (k, _) in F.FLAGS.items()]
 RECOMMEND_KINDS = ("fix",)             # actionable tier
 POPULAR_KINDS = ("perf", "pref")       # shown as "popular on your hardware", never applied

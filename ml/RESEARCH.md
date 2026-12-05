@@ -32,11 +32,13 @@ it says so.
   narrowly** (§6c, §6d): 0.441 vs 0.433 and 0.346 vs 0.341 in two test windows. **The Proton
   version was the missing context** (§6f): scoring the table per Proton bucket as well, which
   the Core can match because it knows each game's compat tool, and giving games with one or two
-  reports a row, gives 0.366 vs 0.341 on the reference window and 0.393 vs 0.374 on the newest
+  reports a row, gives 0.363 vs 0.341 on the reference window and 0.387 vs 0.374 on the newest
   month, with blanket per-Proton habits (Wayland on GE, WineD3D on Experimental) left out on
-  purpose. Its `likely` tier is right 49% of the time against all explicit reports, 74% against
-  reports that set launch options, and 88% where the game failed out of the box and then worked
-  (newest month).
+  purpose. Its `likely` tier is right 52% of the time against all explicit reports, 75% against
+  reports that set launch options, and 90% where the game failed out of the box and then worked
+  (newest month). Training has been deterministic since 2026-12-05. Across runs before that,
+  the margin over the rule held but moved: +32 to +39 on the reference window and +4 to +6 on
+  the newest month (§6g).
 
 ## Decisions (Jean, 2026-12-04)
 
@@ -561,6 +563,48 @@ Test reports by bucket: on the newest month 2,931 default, 423 GE 11, 274 Experi
 GE 10; on the reference window 20,317 default, 3,234 GE 10 and 1,954 Experimental. Shipping the
 trees themselves instead would mean 13,600 trees (46 MB of LightGBM text, nearly all with
 categorical splits) and a tree evaluator in the Core, for at most the "all local facts" row.
+
+## 6g. Run-to-run variation, and deterministic training (2026-12-05)
+
+The first Data workflow run on GitHub, a dry run on 4 cores, did not reproduce the local numbers
+from 16 cores. Two causes:
+
+- LightGBM was not set to be deterministic, so its multithreaded sums depended on the thread
+  count.
+- The tuning of half-lives and blend weights chooses between near-ties, which those small
+  differences flip.
+
+CI had also fetched Wikidata and AreWeAntiCheatYet a day later, which gave its windows 1,487 and
+311 suggestions each instead of 1,488 and 313. Hits at equal coverage (~ marks a count
+derived from a printed precision):
+
+| Run | Reference: table | default rows only | per-report model | Newest: table | default rows only | per-report model |
+|---|---|---|---|---|---|---|
+| Rule | 508 | | | 117 | | |
+| Local, 16 threads (§6f) | 545 | ~519 | 561 | 123 | ~119 | 134 |
+| CI dry run, 4 threads | 547 | ~522 | ~570 | 122 | ~129 | ~135 |
+| Deterministic, 16 or 4 threads | **540** | 512 | 559 | **121** | 120 | 130 |
+
+`train.GBM` now sets `deterministic=True`, `force_col_wise=True` and `random_state=0`. Runs on
+16 and on 4 threads write byte-identical `metrics.json` and `table_eval.json`. Each script pins
+its dependency resolution with `exclude-newer` (ml/README.md).
+
+What the spread shows:
+
+- **The table beat the rule in every run:** by 32 to 39 on the reference window and by 4 to 6 on
+  the newest month. The newest month's margin is about the size of the spread between runs, so
+  one month says little on its own. The reference window is the steadier signal. That is why
+  the gate stops a release only when the table loses on both windows.
+- **Proton buckets** add 25 to 28 hits on the reference window in every run. On the newest
+  month they add between −7 and +4. In both CI's dry run and the deterministic run, WineD3D on
+  Experimental fell under the 5% habit share on the newest month and stayed in as a fix, yet
+  one run lost 7 and the other gained 1. The newest month has only 731 test reports on a
+  non-default Proton, against 5,188 in the reference window. The buckets stay.
+- **Popular entries vary most between runs:** 54,509 locally before, 37,629 on CI and 26,568
+  now. They don't affect the gate, which ranks by probability at equal coverage.
+
+The deterministic release table has 10,215 games and is 5.0 MB (465 KB gzipped): 362 likely,
+2,174 possible, 26,568 popular and 336 mod entries.
 
 ## 7. Changes proposed to the existing pipeline, in order
 
