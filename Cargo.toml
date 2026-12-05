@@ -2,7 +2,7 @@
 name = "steamtrain"
 version = "0.6.1"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.85"
 license = "MIT"
 description = "Set hardware-appropriate Steam launch options for installed games."
 repository = "https://github.com/twigglits/steamtrain"

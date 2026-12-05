@@ -37,6 +37,7 @@ pub fn fake_game(appid: &str, runtime: Runtime) -> Game {
         installdir: PathBuf::from("/tmp/FixtureGame"),
         library: PathBuf::from("/tmp"),
         runtime,
+        buildid: None,
     }
 }
 
@@ -149,6 +150,8 @@ pub struct FakeProbe {
     env: HashMap<String, String>,
     programs: Vec<String>,
     command_output: Option<String>,
+    bytes: HashMap<String, Vec<u8>>,
+    dirs: HashMap<String, Vec<String>>,
 }
 
 impl FakeProbe {
@@ -195,7 +198,51 @@ impl FakeProbe {
             env,
             programs: Vec::new(),
             command_output: None,
+            bytes: HashMap::new(),
+            dirs: HashMap::new(),
         }
+    }
+
+    /// One connected monitor whose EDID prefers `width`x`height`@`refresh`.
+    pub fn with_display(mut self, width: u32, height: u32, refresh: u32) -> Self {
+        let (h_blank, v_blank) = (160u32, 41u32);
+        let total = u64::from(width + h_blank) * u64::from(height + v_blank);
+        let clock = (total * u64::from(refresh) / 10_000) as u16;
+        let mut edid = vec![0u8; 128];
+        edid[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
+        let d = &mut edid[54..72];
+        d[..2].copy_from_slice(&clock.to_le_bytes());
+        d[2] = (width & 0xff) as u8;
+        d[3] = (h_blank & 0xff) as u8;
+        d[4] = (((width >> 8) as u8) << 4) | ((h_blank >> 8) as u8);
+        d[5] = (height & 0xff) as u8;
+        d[6] = (v_blank & 0xff) as u8;
+        d[7] = (((height >> 8) as u8) << 4) | ((v_blank >> 8) as u8);
+        let connector = "/sys/class/drm/card0-DP-1";
+        self.dirs.insert(
+            "/sys/class/drm".to_string(),
+            vec!["card0".to_string(), "card0-DP-1".to_string()],
+        );
+        self.files
+            .insert(format!("{connector}/status"), "connected\n".to_string());
+        self.bytes.insert(format!("{connector}/edid"), edid);
+        self
+    }
+
+    /// A CPU model name, as /proc/cpuinfo reports it, and (for a hybrid
+    /// Intel part) its P-core list.
+    pub fn with_cpu(mut self, model: &str, p_cores: Option<&str>) -> Self {
+        self.files.insert(
+            "/proc/cpuinfo".to_string(),
+            format!("processor\t: 0\nmodel name\t: {model}\n"),
+        );
+        if let Some(list) = p_cores {
+            self.files.insert(
+                "/sys/devices/cpu_core/cpus".to_string(),
+                format!("{list}\n"),
+            );
+        }
+        self
     }
 
     pub fn with_program(mut self, name: &str) -> Self {
@@ -222,6 +269,12 @@ impl SystemProbe for FakeProbe {
     }
     fn run(&self, _argv: &[String], _timeout: Duration) -> Option<String> {
         self.command_output.clone()
+    }
+    fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        self.bytes.get(path).cloned()
+    }
+    fn list_dir(&self, path: &str) -> Vec<String> {
+        self.dirs.get(path).cloned().unwrap_or_default()
     }
 }
 

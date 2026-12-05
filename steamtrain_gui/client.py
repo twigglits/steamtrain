@@ -23,7 +23,30 @@ KIND_GAME = "game"
 KIND_CHANGE = "change"
 KIND_FINDING = "finding"
 KIND_PROGRESS = "progress"
+KIND_SUGGESTION = "suggestion"
 KIND_RESULT = "result"
+
+# `suggest`: a suggestion's tier, and the state of the steamtrain-data file on
+# its result record. Branch on these, never on the text a record carries.
+TIER_LIKELY = "likely"
+TIER_POSSIBLE = "possible"
+TIER_POPULAR = "popular"
+
+# Where a suggestion comes from: reports for this game, a guess for a game with
+# none, or an accepted flag the data no longer lists for the game.
+SOURCE_TABLE = "table"
+SOURCE_COLD_START = "cold-start"
+SOURCE_ACCEPTED = "accepted"
+
+# The blocked reason that comes with a `works_with` list of installed Proton
+# builds that would act on the option.
+BLOCKED_PROTON_IGNORES = "proton-ignores"
+
+DATA_OK = "ok"
+DATA_MISSING = "missing"
+DATA_STALE = "stale"
+DATA_UNSUPPORTED = "unsupported"
+DATA_INVALID = "invalid"
 
 OUTCOME_OK = "ok"
 OUTCOME_BLOCKED = "blocked"

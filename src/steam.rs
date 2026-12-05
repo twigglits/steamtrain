@@ -50,6 +50,9 @@ pub struct Game {
     /// The Steam library root containing it.
     pub library: PathBuf,
     pub runtime: Runtime,
+    /// The installed build (`buildid` in the app manifest); changes when the
+    /// game updates.
+    pub buildid: Option<String>,
 }
 
 /// The first Steam root that contains a steamapps directory.
@@ -105,6 +108,83 @@ pub fn library_paths(root: &Path) -> Vec<PathBuf> {
         }
     }
     paths
+}
+
+/// The `proton` script of a compat tool, by Steam's internal name: a custom
+/// tool in `compatibilitytools.d/<name>/`, or an official build in a library's
+/// `steamapps/common` (`proton_11` is "Proton 11.0", `proton_63` "Proton 6.3",
+/// `proton_experimental` "Proton - Experimental").
+pub fn proton_script(root: &Path, tool: &str) -> Option<PathBuf> {
+    let custom = root.join("compatibilitytools.d").join(tool).join("proton");
+    if custom.is_file() {
+        return Some(custom);
+    }
+    let display = match tool {
+        "proton_experimental" => "Proton - Experimental".to_string(),
+        "proton_hotfix" => "Proton Hotfix".to_string(),
+        _ => {
+            let digits = tool.strip_prefix("proton_")?;
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            match digits.len() {
+                1 => format!("Proton {digits}.0"),
+                2 if digits.parse::<u32>().ok()? >= 10 && digits.parse::<u32>().ok()? <= 20 => {
+                    format!("Proton {digits}.0")
+                }
+                _ => format!("Proton {}.{}", &digits[..1], &digits[1..]),
+            }
+        }
+    };
+    for library in library_paths(root) {
+        let common = library.join("steamapps").join("common");
+        let Ok(read) = std::fs::read_dir(&common) else {
+            continue;
+        };
+        let mut names: Vec<String> = read
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| *n == display || n.starts_with(&format!("{display} (")))
+            .collect();
+        names.sort(); // the exact name sorts before "(Beta)"
+        if let Some(script) = names
+            .into_iter()
+            .map(|n| common.join(n).join("proton"))
+            .find(|p| p.is_file())
+        {
+            return Some(script);
+        }
+    }
+    None
+}
+
+/// Every installed Proton build, by folder name: custom tools in
+/// `compatibilitytools.d`, and official builds in each library's
+/// `steamapps/common`. A folder counts when it has a `proton` script.
+pub fn installed_protons(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut dirs = vec![root.join("compatibilitytools.d")];
+    dirs.extend(
+        library_paths(root)
+            .into_iter()
+            .map(|l| l.join("steamapps").join("common")),
+    );
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for dir in dirs {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.join("proton").is_file() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !out.iter().any(|(n, _)| *n == name) {
+                    out.push((name, path));
+                }
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Per-appid compat tool names from config.vdf CompatToolMapping.
@@ -211,12 +291,15 @@ pub fn installed_games(root: &Path) -> Vec<Game> {
                 continue;
             }
             let runtime = resolve_runtime(&appid, &library, &mapping);
+            let buildid = Some(text(state.get_str(b"buildid").unwrap_or(b"")))
+                .filter(|b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()));
             games.push(Game {
                 appid,
                 name,
                 installdir: path,
                 library: library.clone(),
                 runtime,
+                buildid,
             });
         }
     }

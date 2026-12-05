@@ -1,12 +1,14 @@
 # Licensing
 
-steamtrain ships as two packages under two different licences. This is
-deliberate, and worth understanding before you vendor, fork, or repackage it.
+steamtrain ships as two program packages under two different licences, plus
+an optional data package under a third. This is deliberate, and worth
+understanding before you vendor, fork, or repackage it.
 
 | Package | Source | Licence |
 | --- | --- | --- |
 | `steamtrain` (Core: CLI, rule engine, systemd units) | `src/`, `Cargo.toml`, `systemd/`, `install.sh`, `uninstall.sh`, `scripts/` | **MIT** |
 | `steamtrain-gui` (settings window) | `steamtrain_gui/` | **GPL-3.0-or-later** |
+| `steamtrain-data` (suggestion table) | built monthly by `ml/` from ProtonDB's report export | **ODbL 1.0** |
 
 ## Why they differ
 
@@ -43,6 +45,29 @@ distribution steamtrain targets.
 MIT-licensed code is GPL-compatible, so combining the Core into the GPL-licensed
 GUI package is lawful; the combination is what carries the GPL, not the Core
 itself.
+
+## The suggestion data
+
+`steamtrain-data` holds one file, `/usr/share/steamtrain/suggestions.json`,
+built each month by the Data workflow from ProtonDB's report export. Those
+reports are published under the Open Database License 1.0, with their contents
+under the Database Contents License 1.0, so the table is a derivative database
+and carries the ODbL with it:
+
+- **Attribution.** The file's `attribution` field and the package's
+  `/usr/share/doc/steamtrain-data/copyright` credit ProtonDB, Wikidata (CC0) and
+  AreWeAntiCheatYet (MIT, whose notice is reproduced there).
+- **The database is offered.** Each `data-*` release attaches the table as a
+  plain JSON file as well as inside the packages, and `ml/` holds the scripts
+  that build it.
+- **Share-alike.** A database derived from the table and made public must also
+  be under the ODbL.
+
+The ODbL covers the data, not the programs that read it. The Core and the GUI
+only open the file, the way a text editor opens a document, so they stay MIT
+and GPL-3.0. Neither package depends on the data package. The scripts in `ml/`
+are under the repository's MIT licence; what they produce from ProtonDB's
+reports is under the ODbL.
 
 ## Replacing the GUI
 

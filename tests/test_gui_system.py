@@ -91,3 +91,37 @@ class LegacyTimerMigrationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAVE_QT, "PyQt6 not installed")
+class DoctorStartupCheckTest(unittest.TestCase):
+    def test_asks_for_the_install_checks_only(self):
+        calls = []
+
+        def run(args):
+            calls.append(args)
+            return app.client.Run([{"kind": "result", "ok": True, "outcome": "ok"}], 0)
+
+        self.assertEqual([], app.doctor_findings(run=run))
+        self.assertEqual([["doctor", "--install-only"]], calls)
+
+    def test_an_older_core_without_the_flag_still_gets_checked(self):
+        """The Core on PATH may be the old install this check exists to find."""
+        calls = []
+        finding = {"kind": "finding", "code": app.LEGACY_SHADOWING, "paths": []}
+
+        def run(args):
+            calls.append(args)
+            if "--install-only" in args:
+                raise app.client.ProtocolError("the Core produced no records at all")
+            return app.client.Run([finding, {"kind": "result", "ok": False,
+                                             "outcome": "error"}], 2)
+
+        self.assertEqual(finding, app.shadowing_finding(app.doctor_findings(run=run)))
+        self.assertEqual([["doctor", "--install-only"], ["doctor"]], calls)
+
+    def test_no_core_at_all_is_none(self):
+        def run(args):
+            raise app.client.CoreNotFound("missing")
+
+        self.assertIsNone(app.doctor_findings(run=run))

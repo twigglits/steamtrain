@@ -209,10 +209,16 @@ class SchedulingTest(unittest.TestCase):
         self.assertIn("this window", win.schedule_label.text())
 
     def test_nothing_offers_to_switch_scheduling_off(self):
-        """A checkbox here would be a second answer to "is it running?"."""
-        from PyQt6.QtWidgets import QCheckBox
+        """A checkbox here would be a second answer to "is it running?".
+
+        The window's one checkbox filters the Suggestions list, inside that
+        tab; no control anywhere mentions scheduling.
+        """
+        from PyQt6.QtWidgets import QAbstractButton, QCheckBox
         win = self.make()
-        self.assertEqual([], win.findChildren(QCheckBox))
+        self.assertEqual([win.suggestions.show_blocked], win.findChildren(QCheckBox))
+        for button in win.findChildren(QAbstractButton):
+            self.assertNotIn("schedul", button.text().lower())
 
     def test_closing_the_window_ends_scheduled_runs(self):
         win = self.make()
@@ -286,3 +292,227 @@ class MigrationDialogTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def suggestion(appid="100", flag="skip_launcher", tier="likely", token="--launcher-skip",
+               source="table", accepted=False, blocked_by=None, mod=None, works_with=None,
+               used=41, reports=58, game_updated=False):
+    record = {"kind": "suggestion", "appid": appid, "flag": flag, "tier": tier,
+              "source": source, "token": token, "accepted": accepted,
+              "blocked_by": blocked_by, "mod": mod, "game_updated": game_updated,
+              "evidence": {"used": used, "reports": reports, "scope": "nvidia",
+                           "since": "2024-11"}}
+    if works_with is not None:
+        record["works_with"] = works_with
+    return record
+
+
+def suggest_result(status="ok", **fields):
+    return result(data={"status": status, "through": "2026-11-02"}, gpu_key="nvidia",
+                  local={"cpu_class": "intel-legacy", "gpu_series": "rtx50",
+                         "display": {"width": 3440, "height": 1440, "refresh": 100}},
+                  **fields)
+
+
+@unittest.skipUnless(HAVE_QT, "PyQt6 not installed")
+class SuggestionRowsTest(unittest.TestCase):
+    def rows(self, *records):
+        return models.suggestion_rows_from_run(run_with(game(), *records, suggest_result()))
+
+    def test_rows_are_named_from_the_game_record(self):
+        rows = self.rows(suggestion())
+        self.assertEqual("Fixture Game", rows[0].name)
+        self.assertEqual("Likely needed", rows[0].kind_text)
+        self.assertEqual("41 of 58 nvidia reports since 2024-11", rows[0].evidence_text)
+        self.assertEqual("Available", rows[0].status_text)
+        self.assertTrue(rows[0].acceptable)
+
+    def test_an_ignored_setting_names_where_it_would_work(self):
+        row = self.rows(suggestion(flag="wayland", token="PROTON_ENABLE_WAYLAND=1",
+                                   blocked_by="proton-ignores",
+                                   works_with=["GE-Proton10-34"]))[0]
+        self.assertFalse(row.acceptable)
+        self.assertEqual("This Proton version ignores this setting (works with GE-Proton10-34)",
+                         row.status_text)
+        self.assertIn("Properties, Compatibility", row.status_tooltip)
+
+    def test_an_accepted_option_that_stopped_applying_says_so(self):
+        row = self.rows(suggestion(accepted=True, blocked_by="gate-kernel"))[0]
+        self.assertEqual("Accepted, but no longer applies: Needs a newer kernel",
+                         row.status_text)
+        self.assertIn("still writes", row.status_tooltip)
+
+    def test_an_accepted_option_the_data_dropped_has_no_tier(self):
+        row = self.rows(suggestion(tier=None, source="accepted", accepted=True,
+                                   used=0, reports=0))[0]
+        self.assertEqual("Accepted", row.kind_text)
+        self.assertIn("no longer in the data", row.evidence_text)
+
+    def test_an_update_since_accepting_is_pointed_out_and_can_be_confirmed(self):
+        row = self.rows(suggestion(accepted=True, game_updated=True))[0]
+        self.assertEqual("Accepted; the game has updated since", row.status_text)
+        self.assertIn("Accept it again", row.status_tooltip)
+        self.assertTrue(row.acceptable, "accepting again confirms it")
+        row = self.rows(suggestion(accepted=True, game_updated=True,
+                                   blocked_by="gate-kernel"))[0]
+        self.assertFalse(row.acceptable)
+        self.assertIn("no longer applies", row.status_text)
+
+    def test_mod_hooks_are_labelled(self):
+        row = self.rows(suggestion(flag="dll_overrides", tier="possible",
+                                   token="WINEDLLOVERRIDES=dinput8=n,b",
+                                   mod="ASI loader"))[0]
+        self.assertEqual("Possible fix (for mods)", row.kind_text)
+        self.assertIn("ASI loader", row.kind_tooltip)
+
+    def test_unknown_codes_degrade_to_the_code(self):
+        row = self.rows(suggestion(tier="someday", blocked_by="gate-moon"))[0]
+        self.assertEqual("someday", row.kind_text)
+        self.assertIn("gate-moon", row.status_text)
+
+
+@unittest.skipUnless(HAVE_QT, "PyQt6 not installed")
+class SuggestionModelTest(unittest.TestCase):
+    def test_options_that_do_not_apply_are_hidden_until_asked_for(self):
+        model = models.SuggestionTableModel()
+        model.set_rows(models.suggestion_rows_from_run(run_with(
+            game(),
+            suggestion(),
+            suggestion(flag="nvapi", token="PROTON_ENABLE_NVAPI=1", blocked_by="gate-vendor"),
+            suggestion(flag="hdr", token="PROTON_ENABLE_HDR=1", accepted=True,
+                       blocked_by="proton-ignores"),
+            suggest_result())))
+        self.assertEqual(2, model.rowCount(), "an accepted row always shows")
+        self.assertEqual(1, model.hidden_count)
+        self.assertEqual(["hdr"], [r.flag for r in model.stale_accepted()])
+        model.set_show_blocked(True)
+        self.assertEqual(3, model.rowCount())
+
+    def test_model_is_read_only_and_status_is_announced(self):
+        from PyQt6.QtCore import Qt
+        model = models.SuggestionTableModel()
+        model.set_rows(models.suggestion_rows_from_run(run_with(game(), suggestion(),
+                                                                suggest_result())))
+        index = model.index(0, models.SUG_COL_STATUS)
+        self.assertFalse(model.flags(index) & Qt.ItemFlag.ItemIsEditable)
+        self.assertEqual("Fixture Game, --launcher-skip: Available",
+                         model.data(index, Qt.ItemDataRole.AccessibleTextRole))
+
+
+@unittest.skipUnless(HAVE_QT, "PyQt6 not installed")
+class SuggestionsWindowTest(unittest.TestCase):
+    def make(self):
+        from unittest import mock
+        win = window.MainWindow("0.5.0", "0.5.0")
+        self.addCleanup(win.runner.wait)
+        self.addCleanup(win.deleteLater)
+        self.started = []
+
+        def start(args):
+            self.started.append(list(args))
+            return True
+
+        patcher = mock.patch.object(win.runner, "start", side_effect=start)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return win
+
+    def finish(self, win, run):
+        win._on_run_finished(run)
+        win._start_next()  # what the deferred call does once the loop runs
+
+    def test_opening_the_tab_checks_suggestions_once(self):
+        win = self.make()
+        win.tabs.setCurrentWidget(win.suggestions)
+        self.assertEqual([["suggest"]], self.started)
+        self.finish(win, run_with(game(), suggestion(), suggest_result()))
+        win.tabs.setCurrentIndex(0)
+        win.tabs.setCurrentWidget(win.suggestions)
+        self.assertEqual([["suggest"]], self.started, "not again once loaded")
+
+    def test_a_suggest_run_fills_the_panel_not_the_launch_options_table(self):
+        win = self.make()
+        win._on_run_finished(run_with(game(), change(), result(counts={})))
+        win.check_suggestions()
+        self.finish(win, run_with(game(), suggestion(), suggest_result()))
+        self.assertEqual(1, win.model.rowCount(), "the scan's rows stay")
+        self.assertEqual(1, win.suggestions.model.rowCount())
+        self.assertIn("1 option to consider across 1 game", win.suggestions.summary.text())
+        self.assertIn("3440×1440 at 100 Hz", win.suggestions.machine.text())
+
+    def test_missing_data_is_explained(self):
+        win = self.make()
+        win.check_suggestions()
+        self.finish(win, run_with(suggest_result(status="missing")))
+        self.assertIn("steamtrain-data", win.suggestions.summary.text())
+
+    def test_stale_accepted_options_are_called_out(self):
+        win = self.make()
+        win.check_suggestions()
+        self.finish(win, run_with(game(), suggestion(accepted=True, blocked_by="gate-kernel"),
+                                  suggest_result()))
+        self.assertIn("no longer apply", win.suggestions.summary.text())
+
+    def test_accepting_runs_one_accept_per_game_then_checks_again(self):
+        win = self.make()
+        win.check_suggestions()
+        self.finish(win, run_with(
+            game(), game(appid="200", name="Other"),
+            suggestion(), suggestion(flag="gamemode", token="gamemoderun", tier="popular"),
+            suggestion(appid="200"),
+            suggestion(appid="200", flag="nvapi", token="PROTON_ENABLE_NVAPI=1",
+                       blocked_by="gate-vendor"),
+            suggest_result()))
+        win.suggestions.table.selectAll()
+        self.assertTrue(win.suggestions.accept_button.isEnabled())
+        self.assertFalse(win.suggestions.remove_button.isEnabled())
+        win.suggestions.accept_button.click()
+        self.assertEqual(["accept", "100", "skip_launcher", "gamemode"], self.started[-1])
+
+        self.finish(win, run_with(result(added=["skip_launcher", "gamemode"])))
+        self.assertEqual(["accept", "200", "skip_launcher"], self.started[-1],
+                         "the blocked nvapi row is not sent")
+        self.finish(win, run_with(result(ok=False, outcome="error",
+                                         refused=[{"flag": "skip_launcher",
+                                                   "reason": "conflict"}])))
+        self.assertEqual(["apply", "--dry-run"], self.started[-1])
+        self.finish(win, run_with(game(), change(proposed="%command% --launcher-skip"),
+                                  result(counts={"set": 1})))
+        self.assertEqual("%command% --launcher-skip", win.model._rows[0].proposed,
+                         "the dry run shows the result in the other tab")
+        self.assertEqual(["suggest"], self.started[-1])
+        self.finish(win, run_with(game(), suggestion(accepted=True), suggest_result()))
+        self.assertIn("skip_launcher was not accepted: Conflicts with a better match",
+                      win.banner.text())
+        self.assertIn("Accepted skip_launcher, gamemode", win.banner.text())
+
+    def test_an_updated_game_is_summarised(self):
+        win = self.make()
+        win.check_suggestions()
+        self.finish(win, run_with(game(), suggestion(accepted=True, game_updated=True),
+                                  suggest_result()))
+        self.assertIn("updated since", win.suggestions.summary.text())
+        win.suggestions.table.selectAll()
+        win.suggestions.accept_button.click()
+        self.assertEqual(["accept", "100", "skip_launcher"], self.started[-1])
+
+    def test_removing_sends_remove_for_accepted_rows_only(self):
+        win = self.make()
+        win.check_suggestions()
+        self.finish(win, run_with(game(), suggestion(accepted=True, blocked_by="gate-kernel"),
+                                  suggestion(flag="gamemode", token="gamemoderun"),
+                                  suggest_result()))
+        win.suggestions.table.selectAll()
+        win.suggestions.remove_button.click()
+        self.assertEqual(["accept", "100", "skip_launcher", "--remove"], self.started[-1])
+
+    def test_buttons_wait_while_the_core_runs(self):
+        win = self.make()
+        win.check_suggestions()
+        self.finish(win, run_with(game(), suggestion(), suggest_result()))
+        win.suggestions.table.selectAll()
+        win._on_busy_changed(True)
+        self.assertFalse(win.suggestions.accept_button.isEnabled())
+        self.assertFalse(win.suggestions.refresh_button.isEnabled())
+        win._on_busy_changed(False)
+        self.assertTrue(win.suggestions.accept_button.isEnabled())

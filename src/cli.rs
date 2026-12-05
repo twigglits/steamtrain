@@ -1,19 +1,23 @@
-//! Command-line interface: scan / apply / status / revert / setup / doctor.
+//! Command-line interface: scan / apply / status / revert / setup / doctor /
+//! suggest / accept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, Value};
 
+use crate::appinfo;
 use crate::apply::{self, ApplyError, Change, State};
-use crate::codes::{Action, Guardrail, Outcome};
+use crate::codes::{Action, BlockedBy, DataStatus, Guardrail, Outcome};
+use crate::detect::{self, GameFacts};
 use crate::doctor::{self, Finding};
 use crate::jsonio::{Emitter, Fields, Kind};
 use crate::proc::{self, CommandRunner};
 use crate::rules::{self, Config, ConfigError};
 use crate::steam::{self, Game};
+use crate::suggest::{self, GameView, Local};
 use crate::sysinfo::{self, SystemProbe, SystemProfile};
 
 const VENDORS: [&str; 3] = ["nvidia", "amd", "intel"];
@@ -96,6 +100,10 @@ enum Command {
     Setup(SetupArgs),
     /// diagnose install problems; --fix removes an old ~/.local install
     Doctor(DoctorArgs),
+    /// learned launch-option suggestions per game (read-only)
+    Suggest(SuggestArgs),
+    /// add suggestions to a game's generated options (or --remove them)
+    Accept(AcceptArgs),
 }
 
 #[derive(Args, Debug, Clone)]
@@ -155,6 +163,35 @@ struct SetupArgs {
 }
 
 #[derive(Args, Debug, Clone)]
+struct SuggestArgs {
+    #[command(flatten)]
+    common: CommonArgs,
+    /// only this game
+    #[arg(long, value_name = "APPID")]
+    appid: Option<String>,
+    /// suggestion data file (default: the installed steamtrain-data table)
+    #[arg(long, value_name = "PATH")]
+    data: Option<PathBuf>,
+}
+
+#[derive(Args, Debug, Clone)]
+struct AcceptArgs {
+    #[command(flatten)]
+    common: CommonArgs,
+    /// the game's Steam app id
+    appid: String,
+    /// flag names, as `suggest` reports them
+    #[arg(required = true)]
+    flags: Vec<String>,
+    /// remove these flags from the game's accepted suggestions instead
+    #[arg(long)]
+    remove: bool,
+    /// suggestion data file (default: the installed steamtrain-data table)
+    #[arg(long, value_name = "PATH")]
+    data: Option<PathBuf>,
+}
+
+#[derive(Args, Debug, Clone)]
 struct DoctorArgs {
     /// repair what can be repaired
     #[arg(long)]
@@ -166,6 +203,16 @@ struct DoctorArgs {
     /// install is present (used by install.sh --migrate)
     #[arg(long)]
     force: bool,
+    /// check only the install, not accepted suggestions (fast; the GUI's
+    /// startup check)
+    #[arg(long)]
+    install_only: bool,
+    #[command(flatten)]
+    locations: Locations,
+    /// suggestions.json to check accepted suggestions against (default: the
+    /// installed steamtrain-data)
+    #[arg(long, value_name = "PATH")]
+    data: Option<PathBuf>,
     /// machine-readable newline-delimited JSON on stdout
     #[arg(long)]
     json: bool,
@@ -1066,14 +1113,18 @@ fn setup_interact(
 fn emit_findings(out: &mut Emitter, findings: &[Finding], to_stderr: Option<&mut dyn Write>) {
     if out.enabled() {
         for finding in findings {
-            out.emit(
-                Kind::Finding,
-                Fields::new()
-                    .set("code", finding.code.as_str())
-                    .set("message", finding.message.as_str())
-                    .set("paths", finding.paths.clone())
-                    .set("fixable", finding.fixable),
-            );
+            let mut fields = Fields::new()
+                .set("code", finding.code.as_str())
+                .set("message", finding.message.as_str())
+                .set("paths", finding.paths.clone())
+                .set("fixable", finding.fixable);
+            if let Some(problem) = &finding.accepted {
+                fields = fields
+                    .set("appid", problem.appid.as_str())
+                    .set("flag", problem.flag.as_str())
+                    .set("blocked_by", problem.blocked_by.as_str());
+            }
+            out.emit(Kind::Finding, fields);
         }
         return;
     }
@@ -1092,11 +1143,122 @@ fn write_findings(stream: &mut dyn Write, findings: &[Finding]) {
     }
 }
 
+/// Why a suggestion does not apply, in words, for `doctor`'s messages.
+fn blocked_words(blocked: BlockedBy) -> &'static str {
+    match blocked {
+        BlockedBy::GateVendor => "it is for another GPU vendor",
+        BlockedBy::GateKernel => "it needs a newer kernel",
+        BlockedBy::GateSession => "it needs another session type (Wayland or X11)",
+        BlockedBy::GateDeck => "it does not apply to this device",
+        BlockedBy::GateProtonVariant => "it needs another Proton build",
+        BlockedBy::GateApi => "the game has no renderer it applies to",
+        BlockedBy::ProtonApplies => "the game's Proton (or Steam) already does it",
+        BlockedBy::ProtonIgnores => "the game's Proton version never reads it",
+        BlockedBy::GateUnknown => "it has a requirement this version cannot check",
+        BlockedBy::AlreadySet => "it is already in the launch options",
+        BlockedBy::Conflict => "it conflicts with another option",
+        BlockedBy::NeedsLocalValue => "a value it needs was not detected",
+        BlockedBy::UnknownFlag => "the suggestion data no longer knows it",
+        BlockedBy::AntiCheat => "it hooks a mod into a game with anti-cheat",
+    }
+}
+
+/// Accepted suggestions that no longer apply on this machine, as findings.
+/// Nothing to report when no suggestion is accepted, Steam is not found, or no
+/// suggestion data is installed to check against. A corrupt config is itself
+/// a finding.
+fn accepted_findings(args: &DoctorArgs, deps: &Deps, err: &mut dyn Write) -> Vec<Finding> {
+    let config_path = args.locations.config_path();
+    let config = match rules::read_config(&config_path) {
+        Ok(config) => config,
+        Err(error) => {
+            return vec![Finding {
+                code: Guardrail::ConfigInvalid,
+                message: error.to_string(),
+                paths: vec![config_path.display().to_string()],
+                fixable: false,
+                accepted: None,
+            }]
+        }
+    };
+    if !config.has_accepted() {
+        return Vec::new();
+    }
+    let Some(root) = args
+        .locations
+        .steam_root
+        .clone()
+        .or_else(steam::find_steam_root)
+    else {
+        return Vec::new();
+    };
+    let (Some(data), _) = suggest::load_first(&data_paths(args.data.as_deref()), suggest::today())
+    else {
+        return Vec::new();
+    };
+    let profile = profile_for(&config, deps, err);
+    let local = Local::detect(&profile, deps.probe, &root);
+    let games = steam::installed_games(&root);
+    let mut protons = ProtonFacts::new(&root);
+    let Ok(evaluated) = evaluate(
+        &root,
+        &games,
+        &config,
+        &profile,
+        &local,
+        &data,
+        None,
+        &mut protons,
+    ) else {
+        return Vec::new();
+    };
+    let mut findings = Vec::new();
+    for e in &evaluated {
+        for s in &e.suggestions {
+            let (true, Some(blocked_by)) = (s.accepted, s.blocked_by) else {
+                continue;
+            };
+            let hint = match blocked_by {
+                BlockedBy::ProtonIgnores => protons
+                    .works_with(&s.entry.token)
+                    .first()
+                    .map(|b| format!(" (it works with {b})"))
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            findings.push(Finding {
+                code: Guardrail::AcceptedNotApplying,
+                message: format!(
+                    "{}: the accepted option {} (`{}`) no longer applies: {}{hint}. \
+                     steamtrain still writes it; remove it with `steamtrain accept {} {} --remove`",
+                    e.game.name,
+                    s.entry.flag,
+                    s.entry.token,
+                    blocked_words(blocked_by),
+                    e.game.appid,
+                    s.entry.flag
+                ),
+                paths: Vec::new(),
+                fixable: false,
+                accepted: Some(doctor::AcceptedProblem {
+                    appid: e.game.appid.clone(),
+                    flag: s.entry.flag.clone(),
+                    blocked_by,
+                }),
+            });
+        }
+    }
+    findings
+}
+
 fn cmd_doctor(args: &DoctorArgs, io: &mut Io, deps: &Deps) -> i32 {
     let mut out = Emitter::new(&mut *io.out, args.json);
     let mut options = deps.doctor.clone();
     options.force = args.force;
-    let findings = doctor::diagnose(&options);
+    let mut findings = doctor::diagnose(&options);
+    if !args.install_only {
+        findings.extend(accepted_findings(args, deps, &mut *io.err));
+    }
 
     if findings.is_empty() {
         if out.enabled() {
@@ -1112,7 +1274,14 @@ fn cmd_doctor(args: &DoctorArgs, io: &mut Io, deps: &Deps) -> i32 {
     }
 
     emit_findings(&mut out, &findings, None);
-    if !args.fix {
+    // Only the install problem has a repair; --fix never runs without one.
+    let fixable = findings.iter().any(|f| f.fixable);
+    if !args.fix || !fixable {
+        let message = if fixable {
+            "run `steamtrain doctor --fix` to repair"
+        } else {
+            "nothing here can be repaired automatically; see each finding"
+        };
         if out.enabled() {
             out.result(
                 false,
@@ -1120,9 +1289,9 @@ fn cmd_doctor(args: &DoctorArgs, io: &mut Io, deps: &Deps) -> i32 {
                 Fields::new()
                     .set("findings", findings.len() as u64)
                     .set("fixed", 0)
-                    .set("message", "run `steamtrain doctor --fix` to repair"),
+                    .set("message", message),
             );
-        } else {
+        } else if fixable {
             let _ = writeln!(out.writer(), "\nRun `steamtrain doctor --fix` to repair.");
         }
         return 2;
@@ -1186,10 +1355,653 @@ fn cmd_doctor(args: &DoctorArgs, io: &mut Io, deps: &Deps) -> i32 {
 
 // ------------------------------------------------------------------ main
 
+// ----------------------------------------------------------------- suggest
+
+fn data_paths(explicit: Option<&Path>) -> Vec<PathBuf> {
+    match explicit {
+        Some(path) => vec![path.to_path_buf()],
+        None => suggest::default_paths(),
+    }
+}
+
+fn data_fields(data: Option<&suggest::Data>, status: DataStatus) -> Value {
+    let mut map = Map::new();
+    map.insert("status".to_string(), Value::from(status.as_str()));
+    map.insert(
+        "through".to_string(),
+        Value::from(data.map(|d| d.data_through.clone())),
+    );
+    map.insert(
+        "path".to_string(),
+        Value::from(data.map(|d| d.path.display().to_string())),
+    );
+    Value::Object(map)
+}
+
+fn data_problem(status: DataStatus) -> &'static str {
+    match status {
+        DataStatus::Missing => "no suggestion data installed (the steamtrain-data package)",
+        DataStatus::Unsupported => "the suggestion data is in a newer format; update steamtrain",
+        DataStatus::Invalid => "the suggestion data file is damaged; reinstall steamtrain-data",
+        DataStatus::Ok | DataStatus::Stale => "",
+    }
+}
+
+/// The compat tool Steam runs a game with: its own mapping, else the default.
+fn tool_for<'a>(mapping: &'a BTreeMap<String, String>, appid: &str) -> Option<&'a str> {
+    mapping
+        .get(appid)
+        .or_else(|| mapping.get("0"))
+        .map(String::as_str)
+        .filter(|tool| !tool.is_empty())
+}
+
+fn evidence(entry: &suggest::Entry, gpu_key: &str) -> String {
+    if entry.source == "accepted" {
+        return "accepted earlier; the data no longer lists it for this game".to_string();
+    }
+    if entry.source == "cold-start" {
+        return "guess for a game with no reports".to_string();
+    }
+    if entry.reports == 0 {
+        // A popular flag can come from the hardware-wide model alone.
+        return format!("common on {gpu_key} systems; no reports for this game list it");
+    }
+    let since = entry
+        .since
+        .as_deref()
+        .map(|s| format!(" since {s}"))
+        .unwrap_or_default();
+    format!(
+        "{} of {} {gpu_key} reports{since}",
+        entry.used, entry.reports
+    )
+}
+
+/// What local detection found, for the `suggest` result record.
+fn local_fields(local: &Local) -> Value {
+    let mut map = Map::new();
+    map.insert("cpu_class".to_string(), Value::from(local.cpu.clone()));
+    map.insert("gpu_series".to_string(), Value::from(local.series.clone()));
+    map.insert(
+        "display".to_string(),
+        match local.display {
+            Some(d) => {
+                let mut m = Map::new();
+                m.insert("width".to_string(), Value::from(d.width));
+                m.insert("height".to_string(), Value::from(d.height));
+                m.insert("refresh".to_string(), Value::from(d.refresh));
+                Value::Object(m)
+            }
+            None => Value::Null,
+        },
+    );
+    map.insert(
+        "preferred_cores".to_string(),
+        Value::from(local.cores.clone()),
+    );
+    Value::Object(map)
+}
+
+fn describe_local(local: &Local) -> String {
+    let display = local
+        .display
+        .map(|d| format!("{}x{}@{}", d.width, d.height, d.refresh))
+        .unwrap_or_else(|| "display unknown".to_string());
+    let cores = local
+        .cores
+        .as_deref()
+        .map(|c| format!(", preferred cores {c}"))
+        .unwrap_or_default();
+    format!(
+        "CPU {}, GPU series {}, {display}{cores}",
+        local.cpu.as_deref().unwrap_or("unknown"),
+        local.series.as_deref().unwrap_or("unknown")
+    )
+}
+
+/// What Steam and each compat tool do for a game by themselves, read once
+/// per run: Steam's per-game settings (`appinfo.vdf`), and each Proton build's
+/// own defaults and the `PROTON_*` names it reads.
+struct ProtonFacts<'r> {
+    root: &'r Path,
+    steam: Option<BTreeMap<String, appinfo::AppCompat>>,
+    /// Per compat tool name: its folder and defaults, when found.
+    tools: BTreeMap<String, Option<(PathBuf, detect::ProtonDefaults)>>,
+    /// Per Proton folder: the `PROTON_*` names it reads, when read in full.
+    names: BTreeMap<PathBuf, Option<BTreeSet<String>>>,
+    installed: Option<Vec<(String, PathBuf)>>,
+}
+
+impl<'r> ProtonFacts<'r> {
+    fn new(root: &'r Path) -> Self {
+        let steam = std::fs::read(root.join("appcache").join("appinfo.vdf"))
+            .ok()
+            .and_then(|bytes| appinfo::compat_configs(&bytes));
+        Self {
+            root,
+            steam,
+            tools: BTreeMap::new(),
+            names: BTreeMap::new(),
+            installed: None,
+        }
+    }
+
+    fn names_in(&mut self, dir: &Path) -> Option<BTreeSet<String>> {
+        self.names
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| detect::proton_names(dir))
+            .clone()
+    }
+
+    fn fill(&mut self, facts: &mut GameFacts, tool: Option<&str>, appid: &str) {
+        let from_steam = self
+            .steam
+            .as_ref()
+            .map(|configs| configs.get(appid).cloned().unwrap_or_default());
+        let root = self.root;
+        let build = tool.and_then(|tool| {
+            self.tools
+                .entry(tool.to_string())
+                .or_insert_with(|| {
+                    let script = steam::proton_script(root, tool)?;
+                    let text = std::fs::read_to_string(&script).ok()?;
+                    Some((
+                        script.parent()?.to_path_buf(),
+                        detect::proton_defaults(&text),
+                    ))
+                })
+                .clone()
+        });
+        let steam_options = from_steam
+            .as_ref()
+            .map(|c| c.options.clone())
+            .unwrap_or_default();
+        facts.proton_applies = match &build {
+            Some((_, defaults)) => Some(defaults.for_app(appid, &steam_options)),
+            None => from_steam.as_ref().map(|c| c.options.clone()),
+        };
+        facts.steam_env = from_steam.map(|c| c.environment).unwrap_or_default();
+        facts.proton_names = build.and_then(|(dir, _)| self.names_in(&dir));
+    }
+
+    /// The installed Proton builds that read every `PROTON_*` setting in
+    /// `token`: where an option the game's own build ignores would act.
+    fn works_with(&mut self, token: &str) -> Vec<String> {
+        let wanted: Vec<&str> = token
+            .split_ascii_whitespace()
+            .map(|w| w.split('=').next().unwrap_or(w))
+            .filter(|n| n.starts_with("PROTON_"))
+            .collect();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let installed = self
+            .installed
+            .get_or_insert_with(|| steam::installed_protons(self.root))
+            .clone();
+        installed
+            .into_iter()
+            .filter(|(_, dir)| {
+                self.names_in(dir)
+                    .is_some_and(|names| wanted.iter().all(|w| names.contains(*w)))
+            })
+            .map(|(name, _)| name)
+            .collect()
+    }
+}
+
+/// One installed game and what `suggest` found for it.
+struct Evaluated<'g> {
+    game: &'g Game,
+    facts: GameFacts,
+    suggestions: Vec<suggest::Suggestion>,
+}
+
+/// Suggestions for every installed game that is not excluded (or for `only`),
+/// skipping games with none. Shared by `suggest` and `doctor`.
+#[allow(clippy::too_many_arguments)]
+fn evaluate<'g>(
+    root: &Path,
+    games: &'g [Game],
+    config: &Config,
+    profile: &SystemProfile,
+    local: &Local,
+    data: &suggest::Data,
+    only: Option<&str>,
+    protons: &mut ProtonFacts,
+) -> Result<Vec<Evaluated<'g>>, CliError> {
+    let current = apply::current_options(root)?;
+    let mapping = steam::compat_mapping(root);
+    let excluded = config.exclude();
+    let mut out = Vec::new();
+    for game in games {
+        if only.is_some_and(|id| id != game.appid) || excluded.contains(&game.appid) {
+            continue;
+        }
+        let tool = tool_for(&mapping, &game.appid);
+        // Unreal 4 vs 5 needs a scan of the game's executable; only a game the
+        // table has no reports for uses the engine, through cold start.
+        let deep = !data.has_game(&game.appid);
+        let view = GameView {
+            game,
+            current: current.get(&game.appid).cloned().unwrap_or_default(),
+            tool,
+            facts: if game.runtime == steam::Runtime::Proton {
+                let mut facts = detect::game_facts(&game.installdir, tool, deep);
+                protons.fill(&mut facts, tool, &game.appid);
+                if data.needs_apis(&game.appid, &local.gpu_key, tool) {
+                    facts.apis = detect::graphics_apis(&game.installdir);
+                }
+                facts
+            } else {
+                GameFacts::default()
+            },
+            accepted: config
+                .accepted_for(&game.appid)
+                .into_iter()
+                .map(|a| (a.flag, (a.position, a.token, a.build)))
+                .collect(),
+            proposed: rules::build_options(game, profile, config),
+        };
+        let suggestions = suggest::for_game(data, &view, local);
+        if !suggestions.is_empty() {
+            out.push(Evaluated {
+                game,
+                facts: view.facts,
+                suggestions,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn describe_game(facts: &GameFacts) -> String {
+    let proton = facts
+        .proton_major
+        .map(|m| format!("Proton {m}"))
+        .unwrap_or_else(|| "Proton default".to_string());
+    let apis = facts
+        .apis
+        .as_ref()
+        .map(|a| {
+            let list: Vec<&str> = a.iter().copied().collect();
+            format!(
+                ", Direct3D {}",
+                if list.is_empty() {
+                    "none".to_string()
+                } else {
+                    list.join("+")
+                }
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "engine {}, anti-cheat {}, {proton}{apis}",
+        facts.engine.unwrap_or("unknown"),
+        facts.anti_cheat.unwrap_or("none found")
+    )
+}
+
+fn cmd_suggest(args: &SuggestArgs, io: &mut Io, deps: &Deps) -> Result<i32, CliError> {
+    let common = &args.common;
+    let mut out = Emitter::new(&mut *io.out, common.json);
+    let Some(root) = context(
+        common.locations.steam_root.as_deref(),
+        &mut out,
+        &mut *io.err,
+    ) else {
+        return Ok(1);
+    };
+    let config = rules::read_config(&common.locations.config_path())?;
+    let profile = profile_for(&config, deps, &mut *io.err);
+    let local = Local::detect(&profile, deps.probe, &root);
+    let (data, status) = suggest::load_first(&data_paths(args.data.as_deref()), suggest::today());
+
+    let Some(data) = data else {
+        if out.enabled() {
+            out.result(
+                true,
+                Outcome::Ok,
+                Fields::new()
+                    .set("data", data_fields(None, status))
+                    .set("gpu_key", local.gpu_key.as_str())
+                    .set("local", local_fields(&local))
+                    .set("counts", Value::Object(Map::new())),
+            );
+        } else {
+            let _ = writeln!(out.writer(), "No suggestions: {}.", data_problem(status));
+        }
+        return Ok(0);
+    };
+
+    let mut protons = ProtonFacts::new(&root);
+    let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut games = steam::installed_games(&root);
+    games.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    if !out.enabled() {
+        let stale = if status == DataStatus::Stale {
+            ", stale"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out.writer(),
+            "Suggestion data through {}{stale} ({}); GPU key {}",
+            data.data_through,
+            data.path.display(),
+            local.gpu_key
+        );
+        let _ = writeln!(out.writer(), "This machine: {}", describe_local(&local));
+    }
+    let evaluated = evaluate(
+        &root,
+        &games,
+        &config,
+        &profile,
+        &local,
+        &data,
+        args.appid.as_deref(),
+        &mut protons,
+    )?;
+    for Evaluated {
+        game,
+        facts,
+        suggestions,
+    } in &evaluated
+    {
+        let game = *game;
+        *counts.entry("games").or_default() += 1;
+        if out.enabled() {
+            // the name and runtime, for a client to label the records below
+            emit_games(&mut out, std::slice::from_ref(game));
+        } else {
+            let _ = writeln!(
+                out.writer(),
+                "\n  {:>8}  {}  [{}]",
+                game.appid,
+                game.name,
+                describe_game(facts)
+            );
+        }
+        for s in suggestions {
+            // where an option this game's Proton ignores would act
+            let works_with: Option<Vec<String>> = (s.blocked_by == Some(BlockedBy::ProtonIgnores))
+                .then(|| protons.works_with(&s.entry.token));
+            let key = match s.blocked_by {
+                Some(_) => "blocked",
+                None if s.accepted => "accepted",
+                None => s.entry.tier.map_or("accepted", |t| t.as_str()),
+            };
+            *counts.entry(key).or_default() += 1;
+            if out.enabled() {
+                let mut ev = Map::new();
+                ev.insert("used".to_string(), Value::from(s.entry.used));
+                ev.insert("reports".to_string(), Value::from(s.entry.reports));
+                ev.insert("scope".to_string(), Value::from(local.gpu_key.as_str()));
+                ev.insert("since".to_string(), Value::from(s.entry.since.clone()));
+                out.emit(
+                    Kind::Suggestion,
+                    Fields::new()
+                        .set("appid", game.appid.as_str())
+                        .set("flag", s.entry.flag.as_str())
+                        .set("category", s.kind.as_str())
+                        .set("tier", s.entry.tier.map(|t| t.as_str()))
+                        .set("source", s.entry.source)
+                        .set("position", s.position.as_str())
+                        .set("token", s.entry.token.as_str())
+                        .set("p", s.entry.p)
+                        .set("evidence", Value::Object(ev))
+                        .set("mod", s.entry.mod_hint.clone())
+                        .set("engine", facts.engine)
+                        .set("anti_cheat", facts.anti_cheat)
+                        .set(
+                            "graphics_apis",
+                            facts
+                                .apis
+                                .as_ref()
+                                .map(|a| Value::from(a.iter().copied().collect::<Vec<_>>())),
+                        )
+                        .set("accepted", s.accepted)
+                        .set("game_updated", s.game_updated)
+                        .set("blocked_by", s.blocked_by.map(|b| b.as_str()))
+                        .set("works_with", works_with.clone()),
+                );
+            } else {
+                let note = match (s.blocked_by, s.accepted) {
+                    (Some(b), _) => match works_with.as_deref() {
+                        Some([first, ..]) => format!("  [{}; works with {first}]", b.as_str()),
+                        _ => format!("  [{}]", b.as_str()),
+                    },
+                    (None, true) if s.game_updated => {
+                        "  [accepted; the game has updated since]".to_string()
+                    }
+                    (None, true) => "  [accepted]".to_string(),
+                    (None, false) => String::new(),
+                };
+                let modded = s
+                    .entry
+                    .mod_hint
+                    .as_deref()
+                    .map(|m| format!("  (for mods: {m})"))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    out.writer(),
+                    "            {:<8}  {:<12}  {}  - {}{modded}{note}",
+                    s.entry.tier.map_or("accepted", |t| t.as_str()),
+                    s.entry.flag,
+                    s.entry.token,
+                    evidence(&s.entry, &local.gpu_key)
+                );
+            }
+        }
+    }
+
+    if out.enabled() {
+        let counts: Map<String, Value> = counts
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), Value::from(v)))
+            .collect();
+        out.result(
+            true,
+            Outcome::Ok,
+            Fields::new()
+                .set("data", data_fields(Some(&data), status))
+                .set("gpu_key", local.gpu_key.as_str())
+                .set("local", local_fields(&local))
+                .set("counts", Value::Object(counts)),
+        );
+    } else if !counts.contains_key("games") {
+        let _ = writeln!(
+            out.writer(),
+            "\nNo suggestions for the installed Proton games."
+        );
+    } else {
+        let _ = writeln!(
+            out.writer(),
+            "\nAccept with: steamtrain accept APPID FLAG...  (then steamtrain apply)"
+        );
+    }
+    Ok(0)
+}
+
+// ----------------------------------------------------------------- accept
+
+fn refused_record(flag: &str, reason: BlockedBy) -> Value {
+    let mut map = Map::new();
+    map.insert("flag".to_string(), Value::from(flag));
+    map.insert("reason".to_string(), Value::from(reason.as_str()));
+    Value::Object(map)
+}
+
+fn flag_list(items: &[rules::Accepted]) -> Value {
+    Value::from(items.iter().map(|a| a.flag.clone()).collect::<Vec<_>>())
+}
+
+fn cmd_accept(args: &AcceptArgs, io: &mut Io, deps: &Deps) -> Result<i32, CliError> {
+    let common = &args.common;
+    let mut out = Emitter::new(&mut *io.out, common.json);
+    let config_path = common.locations.config_path();
+    let config = rules::load_config(&config_path)?;
+    let existing = config.accepted_for(&args.appid);
+
+    if args.remove {
+        let (removed, kept): (Vec<_>, Vec<_>) = existing
+            .into_iter()
+            .partition(|a| args.flags.contains(&a.flag));
+        if !removed.is_empty() {
+            rules::save_accepted(&config_path, &args.appid, &kept)?;
+        }
+        if out.enabled() {
+            out.result(
+                true,
+                Outcome::Ok,
+                Fields::new()
+                    .set("appid", args.appid.as_str())
+                    .set("accepted", flag_list(&kept))
+                    .set("removed", flag_list(&removed)),
+            );
+        } else {
+            let _ = writeln!(
+                out.writer(),
+                "Removed {} accepted suggestion(s) for {}; run steamtrain apply to update Steam.",
+                removed.len(),
+                args.appid
+            );
+        }
+        return Ok(0);
+    }
+
+    let Some(root) = context(
+        common.locations.steam_root.as_deref(),
+        &mut out,
+        &mut *io.err,
+    ) else {
+        return Ok(1);
+    };
+    let (data, status) = suggest::load_first(&data_paths(args.data.as_deref()), suggest::today());
+    let Some(data) = data else {
+        let message = format!("cannot accept: {}", data_problem(status));
+        if out.enabled() {
+            out.result(
+                false,
+                Outcome::Error,
+                Fields::new()
+                    .set("data", data_fields(None, status))
+                    .set("message", message),
+            );
+        } else {
+            let _ = writeln!(io.err, "ERROR: {message}");
+        }
+        return Ok(1);
+    };
+    let profile = profile_for(&config, deps, &mut *io.err);
+    let local = Local::detect(&profile, deps.probe, &root);
+    let mapping = steam::compat_mapping(&root);
+    let tool = tool_for(&mapping, &args.appid);
+    let installed = steam::installed_games(&root)
+        .into_iter()
+        .find(|g| g.appid == args.appid);
+    // the build accepted for, so a later update can be pointed out
+    let build = installed.as_ref().and_then(|g| g.buildid.clone());
+    let facts = installed
+        .map(|g| {
+            let mut facts = detect::game_facts(&g.installdir, tool, false);
+            ProtonFacts::new(&root).fill(&mut facts, tool, &g.appid);
+            facts.apis = detect::graphics_apis(&g.installdir);
+            facts
+        })
+        .unwrap_or_default();
+
+    let mut adding: Vec<rules::Accepted> = Vec::new();
+    let mut refused: Vec<Value> = Vec::new();
+    for flag in &args.flags {
+        if adding.iter().any(|a| &a.flag == flag) {
+            continue;
+        }
+        match data.acceptable(&args.appid, flag, &local, tool, &facts) {
+            Ok((position, token)) => {
+                let clash = adding.iter().any(|a| data.conflicting(&a.flag, flag));
+                if clash {
+                    refused.push(refused_record(flag, BlockedBy::Conflict));
+                } else {
+                    adding.push(rules::Accepted {
+                        flag: flag.clone(),
+                        position,
+                        token,
+                        build: build.clone(),
+                    });
+                }
+            }
+            Err(reason) => refused.push(refused_record(flag, reason)),
+        }
+    }
+    if !refused.is_empty() {
+        let message = "nothing accepted: a flag was refused".to_string();
+        if out.enabled() {
+            out.result(
+                false,
+                Outcome::Error,
+                Fields::new()
+                    .set("appid", args.appid.as_str())
+                    .set("refused", Value::Array(refused))
+                    .set("message", message),
+            );
+        } else {
+            for item in &refused {
+                let _ = writeln!(
+                    io.err,
+                    "ERROR: {} refused: {}",
+                    item["flag"].as_str().unwrap_or_default(),
+                    item["reason"].as_str().unwrap_or_default()
+                );
+            }
+            let _ = writeln!(io.err, "ERROR: {message}");
+        }
+        return Ok(1);
+    }
+
+    // A newly accepted flag replaces the same flag and anything it conflicts
+    // with: the latest choice wins, rather than composing e.g. -dx11 -dx12.
+    let (replaced, mut kept): (Vec<_>, Vec<_>) = existing.into_iter().partition(|old| {
+        adding
+            .iter()
+            .any(|new| new.flag != old.flag && data.conflicting(&new.flag, &old.flag))
+    });
+    kept.retain(|old| !adding.iter().any(|new| new.flag == old.flag));
+    kept.extend(adding.iter().cloned());
+    rules::save_accepted(&config_path, &args.appid, &kept)?;
+
+    if out.enabled() {
+        out.result(
+            true,
+            Outcome::Ok,
+            Fields::new()
+                .set("appid", args.appid.as_str())
+                .set("accepted", flag_list(&kept))
+                .set("added", flag_list(&adding))
+                .set("replaced", flag_list(&replaced)),
+        );
+    } else {
+        for a in &adding {
+            let _ = writeln!(out.writer(), "Accepted for {}: {}", args.appid, a.token);
+        }
+        for r in &replaced {
+            let _ = writeln!(out.writer(), "Replaced: {}", r.token);
+        }
+        let _ = writeln!(out.writer(), "Run steamtrain apply to write it to Steam.");
+    }
+    Ok(0)
+}
+
+// ----------------------------------------------------------------- dispatch
+
 fn json_enabled(command: &Command) -> bool {
     match command {
         Command::Scan(args) | Command::Status(args) | Command::Revert(args) => args.json,
         Command::Apply(args) => args.common.json,
+        Command::Suggest(args) => args.common.json,
+        Command::Accept(args) => args.common.json,
         Command::Setup(args) => args.json,
         Command::Doctor(args) => args.json,
     }
@@ -1249,6 +2061,8 @@ pub fn main(argv: &[String], io: &mut Io, deps: &Deps) -> i32 {
         Command::Status(args) => cmd_status(args, io, deps),
         Command::Revert(args) => cmd_revert(args, io, deps),
         Command::Setup(args) => cmd_setup(args, io, deps),
+        Command::Suggest(args) => cmd_suggest(args, io, deps),
+        Command::Accept(args) => cmd_accept(args, io, deps),
         Command::Doctor(args) => return cmd_doctor(args, io, deps),
     };
 

@@ -5,14 +5,17 @@ use std::path::PathBuf;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod appinfo;
 pub mod apply;
 pub mod cli;
 pub mod codes;
+pub mod detect;
 pub mod doctor;
 pub mod jsonio;
 pub mod proc;
 pub mod rules;
 pub mod steam;
+pub mod suggest;
 pub mod sysinfo;
 pub mod vdf;
 

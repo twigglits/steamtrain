@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/twigglits/steamtrain/actions/workflows/ci.yml/badge.svg)](https://github.com/twigglits/steamtrain/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.74%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org/)
 [![Release](https://img.shields.io/github/v/release/twigglits/steamtrain?sort=semver)](https://github.com/twigglits/steamtrain/releases/latest)
 
 <p align="center">
@@ -93,6 +93,19 @@ Steam to see applied options take effect in the UI.
 > Ubuntu 22.04 can install the CLI package but not `steamtrain-gui`: jammy has
 > no `python3-pyqt6`.
 
+**Suggestions need the data package**, which is released monthly and
+separately, under `data-*` tags (the
+[data releases](https://github.com/twigglits/steamtrain/releases?q=data-&expanded=true)):
+
+```sh
+sudo apt install ./steamtrain-data_*_all.deb       # Debian, Ubuntu
+sudo dnf install ./steamtrain-data-*.noarch.rpm    # Fedora
+```
+
+It is one file of ProtonDB-derived data under the ODbL 1.0 (see
+[LICENSING.md](LICENSING.md)); without it, everything but suggestions works.
+Install a newer month's package over the old one to update.
+
 ### Already installed with `install.sh`?
 
 An older `~/.local` install **silently wins** over a packaged one — `~/.local/bin`
@@ -177,11 +190,14 @@ steamtrain apply --dry-run  # what would change, writing nothing
 steamtrain apply            # write (skipped safely if Steam is running)
 steamtrain status           # what the tool currently manages
 steamtrain revert           # restore managed options to empty
-steamtrain doctor           # report install problems (exits 2 if any are unfixed)
+steamtrain doctor           # report install problems, and accepted suggestions that no longer apply (exits 2 if any)
 steamtrain doctor --fix     # remove a conflicting old ~/.local install
+steamtrain suggest          # per-game suggestions learned from ProtonDB reports (read-only)
+steamtrain accept APPID FLAG...           # add suggestions to a game's generated options
+steamtrain accept APPID FLAG... --remove  # ...or take them out again
 ```
 
-`scan`, `apply`, `status` and `revert` also accept `--json`, which emits
+`scan`, `apply`, `status`, `revert`, `suggest` and `accept` also accept `--json`, which emits
 newline-delimited JSON instead of text — one object per line, the last one
 always a `result` record. That is how the desktop interface talks to the CLI,
 and it is stable enough to script against:
@@ -203,6 +219,38 @@ governs again; 5 changes nothing. When autodetection *fails*, the confirm step
 is skipped and the menu appears directly. Piped/non-interactive runs never
 write: they accept the detection at the confirm prompt, and if detection failed
 the menu treats end-of-input as Skip.
+
+`steamtrain suggest` reads a table learned from the public ProtonDB dump: for
+each installed Proton game, which fixes reports on your GPU vendor (or Steam
+Deck) used, tiered *likely* / *possible* / *popular*, with the evidence
+("41 of 214 nvidia reports since 2024-11"). Fixes are scored for the Proton
+the game runs under (official, Experimental or a GE-Proton version), which
+changes what a game needs more than any other setting on your machine. It never writes anything. Options
+for another vendor, a newer kernel, or already in the game's launch options
+are listed with the reason they do not apply. It also looks at your machine
+and each game's files: the monitor's native resolution and refresh rate fill
+in gamescope's `-W -H -r`, the P-cores (or an X3D's V-cache cores) fill
+`taskset`, and the CPU class, GPU series, game engine, Proton version and any
+anti-cheat inform guesses for games with no reports. Mod-loader DLL hooks are
+never offered for a game that ships anti-cheat. Options that cannot help this
+game are shown with the reason: a `-dx12` for a game with no Direct3D 12
+renderer, a fix the game's Proton (or Steam) already applies, or a `PROTON_*`
+setting the game's Proton version never reads (many reports use settings from
+GE-Proton that official Proton ignores; steamtrain names an installed Proton
+that would use it, and leaves choosing one to you in Steam).
+
+In the window, the **Suggestions** tab shows the same list. Select options and
+press **Accept selected**; the Launch options tab then shows what would be
+written, and the next apply writes it. An accepted option that later stops
+applying (new hardware, another Proton version) is kept and marked, and
+`steamtrain doctor` lists it, until you remove it. When a game updates after
+you accepted an option for it, the option is marked too, since the update may
+have fixed what it was for; accept it again to keep it, or remove it.
+`steamtrain accept` records the ones you choose in `config.json`, with the
+game's build, and the next `apply` writes them in shell order: environment,
+wrappers, `%command%`, arguments. The table ships separately, under the ODbL,
+as the monthly `steamtrain-data` package (see Install); to build it yourself,
+see `ml/README.md` and pass `--data`.
 
 ## Configuration
 
@@ -233,6 +281,10 @@ the menu treats end-of-input as Skip.
 - `overrides` — appid → launch options used verbatim; `{auto}` expands to the
   generated baseline. This is where ProtonDB-sourced, hardware-vetted tips go.
 - `exclude` — appids the tool must never touch.
+- `accepted` — written by `steamtrain accept`: appid → the suggestions you
+  accepted, each with the exact token. They are added to the generated
+  baseline, so `{auto}` includes them; a malformed or unsafe entry is a config
+  error.
 
 ## Running it from a unit of your own
 

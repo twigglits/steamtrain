@@ -43,6 +43,14 @@ pub trait SystemProbe {
     /// Stdout of a successful run, or None on any failure. Detection degrades
     /// to a less specific answer rather than propagating an error.
     fn run(&self, argv: &[String], timeout: Duration) -> Option<String>;
+    /// Raw bytes of a file (an EDID is binary). The default knows none.
+    fn read_bytes(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+    /// Entry names in a directory, sorted. The default knows none.
+    fn list_dir(&self, _path: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 pub struct RealProbe;
@@ -73,6 +81,22 @@ impl SystemProbe for RealProbe {
             .ok()
             .filter(crate::proc::Output::succeeded)
             .map(|output| output.stdout)
+    }
+
+    fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+
+    fn list_dir(&self, path: &str) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(path)
+            .map(|read| {
+                read.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
     }
 }
 

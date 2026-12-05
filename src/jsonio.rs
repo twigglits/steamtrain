@@ -23,6 +23,7 @@ pub enum Kind {
     Change,
     Finding,
     Progress,
+    Suggestion,
     Result,
 }
 
@@ -34,6 +35,7 @@ impl Kind {
             Kind::Change => "change",
             Kind::Finding => "finding",
             Kind::Progress => "progress",
+            Kind::Suggestion => "suggestion",
             Kind::Result => "result",
         }
     }
