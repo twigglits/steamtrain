@@ -24,6 +24,14 @@ uv run ml/predict.py 553850 --vendor amd --comp gnome --variant ge   # ...or a h
 The Data workflow (`.github/workflows/data.yml`) runs these monthly and releases the table as
 the `steamtrain-data` package; DESIGN.md §7 has the steps and the gate.
 
+**Reproducible runs.** The same inputs give the same table on any machine. LightGBM runs in
+deterministic mode with a fixed seed (`train.GBM`), so thread count doesn't matter: CI has 4
+cores and a desktop 16. Each script's `exclude-newer` pins its dependencies to what was
+released before that date. Bump it in every script at once, on purpose, and re-run both gate
+windows when you do: a new LightGBM moves the numbers. Wikidata and AreWeAntiCheatYet are
+fetched fresh by `fetch.py`, so runs on different days can still differ slightly
+(RESEARCH.md §6g).
+
 ## Data acquisition: the dump, not scraping
 
 ProtonDB publishes every report as a monthly, PII-stripped dump under the Open Database

@@ -381,9 +381,10 @@ token for a game. Defences, at both ends:
      Locally, on the `reports_nov1_2026` export, before Proton buckets: *reference* 515 correct
      against the rule's 508 of 1,488 suggestions each (0.346 vs 0.341); *newest* (from
      2026-10-02) 118 against 117 of 313 (0.377 vs 0.374). With Proton buckets and rows for
-     games with one or two reports (§2): *reference* 545 (0.366), *newest* 123 (0.393). The
-     per-report model, which ships nothing, scored 0.377 and 0.428; most of its margin was the
-     Proton version (RESEARCH.md §6f).
+     games with one or two reports (§2), and with deterministic training: *reference* 540
+     (0.363), *newest* 121 (0.387). The per-report model, which ships nothing, scored 0.376 and
+     0.415; most of its margin was the Proton version (RESEARCH.md §6f). Before training was
+     deterministic, runs on different machines moved these by a few hits (RESEARCH.md §6g).
   3. `train.py`, `rules.py` and `export.py` on all data. `export.py` fails on any token outside
      the grammar.
   4. The Core loads the table with `suggest --data` against an empty Steam root and must report
@@ -472,7 +473,7 @@ every code in `codes.rs`.
    suggestion names the installed builds that would read it (`works_with`). steamtrain never
    writes `config.vdf` to change a game's compat tool.
 6. **Shipping the trees:** *decided 2026-12-05: not now.* The per-report model would add about
-   11 and 16 correct suggestions per gate window (134 vs 123, 561 vs 545). That needs 13,600
+   9 and 19 correct suggestions per gate window (130 vs 121, 559 vs 540). That needs 13,600
    trees (46 MB), a tree evaluator in the Core, and every input reproduced exactly as in training.
    The table ships, and the monthly gate tracks its margin; revisit if it stays thin.
 7. **Per-Proton habits:** *decided 2026-12-05: keep the rule.* A flag a Proton bucket would add
