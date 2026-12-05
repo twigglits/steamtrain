@@ -1678,7 +1678,7 @@ fn cmd_suggest(args: &SuggestArgs, io: &mut Io, deps: &Deps) -> Result<i32, CliE
     let mut protons = ProtonFacts::new(&root);
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut games = steam::installed_games(&root);
-    games.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    games.sort_by_key(|g| g.name.to_lowercase());
     if !out.enabled() {
         let stale = if status == DataStatus::Stale {
             ", stale"
