@@ -1,0 +1,246 @@
+name: Data
+
+# Monthly: rebuild the suggestion table from ProtonDB's newest export, gate it
+# against proton-autotune's rule, package it as steamtrain-data and release it
+# under a data-YYYY.M.N tag (ml/DESIGN.md §7).
+#
+# Code releases are untouched: the Version and Release workflows only ever see
+# v* tags, and a data release is never marked "latest", so the README's links
+# to the latest code release keep pointing at code.
+#
+# The version is the export's month (reports_nov1_2026 -> 2026.11.N). A
+# scheduled run with no new export since the last data release stops early. A
+# manual run always builds and gates; on main it releases, counting N up when
+# that month already has a release (e.g. after a pipeline fix), and on any
+# other branch it uploads the result as a workflow artifact instead.
+on:
+  schedule:
+    # ProtonDB's export lands at the start of the month; the 5th leaves slack.
+    - cron: "17 4 5 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: data-release
+  cancel-in-progress: false
+
+jobs:
+  data:
+    runs-on: ubuntu-latest
+    # Three training runs over ~400k reports. Locally (16 cores) each gate
+    # window took 9 minutes and peaked at 4.9 GB; a 4-core runner (16 GB) is
+    # expected to take two to three times as long.
+    timeout-minutes: 240
+    env:
+      CACHE: ${{ github.workspace }}/.ml-cache
+      WORK: ${{ github.workspace }}/.ml-work
+      # The fixed reference window: older data that no longer changes, so a
+      # loss there means the pipeline's code got worse. Moving it resets the
+      # comparison; do so deliberately, in its own commit.
+      REFERENCE_SPLIT: --valid-start 2025-10-01 --test-start 2026-01-01 --test-end 2026-06-01
+      NEWEST_SPLIT: --test-last-days 31
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # tags, for the data version
+
+      - name: Install uv (the ml/ scripts declare their dependencies inline)
+        run: pipx install uv
+
+      - name: Fetch ProtonDB's newest export, Wikidata and AreWeAntiCheatYet
+        run: uv run ml/fetch.py --cache "$CACHE"
+
+      - name: Work out the data version
+        id: version
+        run: |
+          set -eu
+          dump=$(basename "$(readlink "$CACHE/protondb/latest.json")" .json)
+          # reports_nov1_2026 -> 2026.11
+          month=$(python3 -c 'import sys, re
+          m = re.fullmatch(r"reports_([a-z]{3})\d+_(\d{4})", sys.argv[1])
+          names = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+          print(f"{m.group(2)}.{names.index(m.group(1)) + 1}")' "$dump")
+          n=0
+          while git rev-parse -q --verify "refs/tags/data-$month.$n" >/dev/null; do
+            n=$((n + 1))
+          done
+          if [ "$n" -gt 0 ] && [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            echo "data-$month.$((n - 1)) already ships $dump; nothing new to release"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "dump=$dump" >> "$GITHUB_OUTPUT"
+          echo "version=$month.$n" >> "$GITHUB_OUTPUT"
+          echo "Data version $month.$n from $dump"
+
+      # The gate runs before the release build, so a failing month costs one
+      # training run less. Each window: tune and score the per-report model,
+      # then build the table as of the window's start and score it.
+      - name: "Gate window: reference"
+        if: steps.version.outputs.skip == 'false'
+        run: |
+          set -eu
+          # shellcheck disable=SC2086  # the split is several words on purpose
+          uv run ml/train.py --eval-only --cache "$CACHE" --out "$WORK/reference" $REFERENCE_SPLIT
+          # shellcheck disable=SC2086
+          uv run ml/export.py --evaluate --cache "$CACHE" --out "$WORK/reference" $REFERENCE_SPLIT
+
+      - name: "Gate window: newest month"
+        if: steps.version.outputs.skip == 'false'
+        run: |
+          set -eu
+          # shellcheck disable=SC2086
+          uv run ml/train.py --eval-only --cache "$CACHE" --out "$WORK/newest" $NEWEST_SPLIT
+          # shellcheck disable=SC2086
+          uv run ml/export.py --evaluate --cache "$CACHE" --out "$WORK/newest" $NEWEST_SPLIT
+
+      - name: Gate (fails only when the table loses on every comparable window)
+        if: steps.version.outputs.skip == 'false'
+        run: |
+          set -eu
+          python3 ml/gate.py \
+            "reference=$WORK/reference/table_eval.json" \
+            "newest=$WORK/newest/table_eval.json" \
+            --notes "$WORK/gate.md"
+          cat "$WORK/gate.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Train on everything and build the table
+        if: steps.version.outputs.skip == 'false'
+        run: |
+          set -eu
+          uv run ml/train.py --cache "$CACHE" --out "$WORK/release"
+          uv run ml/rules.py --cache "$CACHE" --out "$WORK/release"
+          # export.py refuses to write a table with a token outside the grammar
+          uv run ml/export.py --cache "$CACHE" --out "$WORK/release"
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.version.outputs.skip == 'false'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.version.outputs.skip == 'false'
+
+      # The Core is the consumer: it must load the table as "ok". It re-checks
+      # every token itself, so this also catches a grammar drift between
+      # features.safe_token and suggest::safe_token.
+      - name: The Core reads the table
+        if: steps.version.outputs.skip == 'false'
+        run: |
+          set -eu
+          cargo build
+          home=$(mktemp -d)
+          mkdir -p "$home/Steam/steamapps"
+          HOME="$home" target/debug/steamtrain suggest --json \
+            --steam-root "$home/Steam" --config "$home/config.json" \
+            --data "$WORK/release/suggestions.json" > "$WORK/core.ndjson"
+          tail -n 1 "$WORK/core.ndjson"
+          python3 - "$WORK/core.ndjson" <<'EOF'
+          import json, sys
+          result = json.loads(open(sys.argv[1]).read().splitlines()[-1])
+          status = result.get("data", {}).get("status")
+          if result.get("kind") != "result" or status != "ok":
+              sys.exit(f"the Core does not accept the table: data status {status!r}")
+          EOF
+
+      - name: Install nfpm
+        if: steps.version.outputs.skip == 'false'
+        run: |
+          curl -sL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
+            | tar xz -C /usr/local/bin nfpm
+          nfpm --version
+        env:
+          NFPM_VERSION: 2.47.0
+
+      - name: Package
+        if: steps.version.outputs.skip == 'false'
+        env:
+          STEAMTRAIN_DATA_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          mkdir -p dist/stage
+          install -Dm644 "$WORK/release/suggestions.json" dist/stage/suggestions.json
+          for format in deb rpm; do
+            nfpm package -f packaging/nfpm-data.yaml -p "$format" -t dist/
+          done
+          rm -rf dist/stage
+          # ODbL: the database itself is offered, not only inside a package
+          cp "$WORK/release/suggestions.json" "dist/suggestions-$STEAMTRAIN_DATA_VERSION.json"
+          (cd dist && sha256sum ./* > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Install, verify and remove the packages
+        if: steps.version.outputs.skip == 'false'
+        run: |
+          set -eu
+          for spec in \
+            "debian:13|apt-get update -qq && apt-get install -y -qq /dist/steamtrain-data_*_all.deb|apt-get remove -y -qq steamtrain-data" \
+            "fedora:latest|dnf install -y -q /dist/steamtrain-data-*.noarch.rpm|dnf remove -y -q steamtrain-data"; do
+            image=${spec%%|*}; rest=${spec#*|}
+            docker run --rm \
+              -v "$PWD/dist:/dist:ro" \
+              -v "$PWD/scripts/verify-data-package.sh:/verify.sh:ro" \
+              "$image" sh /verify.sh "${rest%%|*}" "${rest#*|}"
+          done
+
+      - name: Release notes
+        if: steps.version.outputs.skip == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DUMP: ${{ steps.version.outputs.dump }}
+        run: |
+          set -eu
+          python3 - "$WORK/release/suggestions.json" "$WORK/notes.md" <<'EOF'
+          import json, os, sys
+          data = json.load(open(sys.argv[1]))
+          tiers = {}
+          for game in data["games"].values():
+              for key, entries in game.items():
+                  if key == "title":
+                      continue
+                  for e in entries:
+                      tier = "mod" if e.get("mod") else e["tier"]
+                      tiers[tier] = tiers.get(tier, 0) + 1
+          notes = [
+              f"Suggestion data {os.environ['VERSION']}, built from ProtonDB's `{os.environ['DUMP']}` export "
+              f"(reports through {data['data_through']}).", "",
+              f"{len(data['games'])} games; suggestions by tier: "
+              + ", ".join(f"{n} {t}" for t, n in sorted(tiers.items())) + ".", "",
+              "Install it next to a steamtrain release that has `steamtrain suggest`, then open the "
+              "settings window's Suggestions tab or run `steamtrain suggest`:", "",
+              "```sh",
+              "sudo apt install ./steamtrain-data_*_all.deb       # Debian, Ubuntu",
+              "sudo dnf install ./steamtrain-data-*.noarch.rpm    # Fedora",
+              "```", "",
+              "Nothing is applied until you accept a suggestion.", "",
+          ]
+          gate = open(os.path.join(os.environ["WORK"], "gate.md")).read()
+          licence = ("### Licence\n\n" + data["attribution"] + " The table is attached as "
+                     f"`suggestions-{os.environ['VERSION']}.json`.\n")
+          open(sys.argv[2], "w").write("\n".join(notes) + "\n" + gate + "\n" + licence)
+          EOF
+          cat "$WORK/notes.md"
+
+      - name: Release (main only)
+        if: steps.version.outputs.skip == 'false' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: data-${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "Suggestion data ${TAG#data-}" \
+              --notes-file "$WORK/notes.md" \
+              --target "$GITHUB_SHA" \
+              --latest=false
+          fi
+          gh release upload "$TAG" --clobber dist/*
+
+      - name: Keep the result (other branches)
+        if: steps.version.outputs.skip == 'false' && github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: steamtrain-data-${{ steps.version.outputs.version }}
+          path: |
+            dist/
+            ${{ env.WORK }}/notes.md

@@ -1,0 +1,57 @@
+# Data package: the suggestion table `steamtrain suggest` reads.
+#
+# Separate from the Core and the GUI because its licence is: the table is a
+# derivative database of ProtonDB's reports, so it is ODbL 1.0, while the Core
+# is MIT and the GUI GPL-3.0 (LICENSING.md). It also changes on its own
+# schedule. The monthly Data workflow (.github/workflows/data.yml) rebuilds it
+# from ProtonDB's newest export and releases it under a data-YYYY.M.N tag; the
+# Version workflow and its three version files never see it.
+#
+#   STEAMTRAIN_DATA_VERSION  e.g. 2026.12.0 (year, month without a leading
+#                            zero, then a counter for re-runs in one month)
+#
+# The table is read from a fixed staging path, as the Core's binary is, because
+# nfpm does not expand environment variables inside `contents.src`:
+#
+#   install -Dm644 ml/out/suggestions.json dist/stage/suggestions.json
+#   STEAMTRAIN_DATA_VERSION=2026.12.0 nfpm package -f packaging/nfpm-data.yaml -p deb -t dist/
+#
+# No dependency in either direction. The Core runs without the table (suggest
+# reports the data as missing), and the table is inert without the Core. A Core
+# too old for the table's format reports it as unsupported rather than
+# misreading it.
+name: steamtrain-data
+arch: all
+platform: linux
+version: ${STEAMTRAIN_DATA_VERSION}
+section: games
+priority: optional
+maintainer: twigglits <twigglits@users.noreply.github.com>
+vendor: twigglits
+homepage: https://github.com/twigglits/steamtrain
+license: ODbL-1.0
+description: |
+  Launch-option suggestion data for steamtrain.
+  A table of the launch options ProtonDB reports used for each game, by GPU
+  vendor, with the evidence behind each one, which `steamtrain suggest` and the
+  settings window's Suggestions tab read. Nothing is applied until you accept a
+  suggestion.
+  .
+  Contains information from ProtonDB, made available under the Open Database
+  License 1.0. This package is a derivative database under the same licence.
+
+contents:
+  # Owned explicitly so rpm removes it rather than leaving an empty directory.
+  - dst: /usr/share/steamtrain
+    type: dir
+
+  - src: ./dist/stage/suggestions.json
+    dst: /usr/share/steamtrain/suggestions.json
+    file_info:
+      mode: 0644
+
+  # The mode is pinned: nfpm copies the checkout's, which a umask can make 664.
+  - src: ./packaging/steamtrain-data.copyright
+    dst: /usr/share/doc/steamtrain-data/copyright
+    file_info:
+      mode: 0644

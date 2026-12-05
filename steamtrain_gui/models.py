@@ -1,4 +1,4 @@
-"""Table model over the Core's change records.
+"""Table models over the Core's change and suggestion records.
 
 Rows are keyed (user, appid) because that is how the Core plans: it iterates
 every Steam account on the machine, and a table that collapsed them would
@@ -39,6 +39,46 @@ STATUS_TOOLTIP = {
     "skip-unchanged": "The current value already matches what steamtrain proposes.",
     "skip-user-set": "You set this value by hand. steamtrain never overwrites it.",
     "excluded": "This appid is in the `exclude` list, so steamtrain never touches it.",
+}
+
+
+# Learned suggestions (`steamtrain suggest`). Tiers, and why a suggestion does
+# not apply here; keyed by the Core's codes, shown in words.
+TIER_TEXT = {
+    client.TIER_LIKELY: "Likely needed",
+    client.TIER_POSSIBLE: "Possible fix",
+    client.TIER_POPULAR: "Popular on your hardware",
+}
+
+TIER_TOOLTIP = {
+    client.TIER_LIKELY: "Most ProtonDB reports for this game on hardware like yours use this.",
+    client.TIER_POSSIBLE: "Some reports for this game use this. Try it if the game misbehaves.",
+    client.TIER_POPULAR: "A performance or habit option many people use. It is not a fix.",
+}
+
+BLOCKED_TEXT = {
+    "gate-vendor": "For another GPU vendor",
+    "gate-kernel": "Needs a newer kernel",
+    "gate-session": "Needs another session type",
+    "gate-deck": "Not for this device",
+    "gate-proton-variant": "Needs another Proton build",
+    "gate-api": "The game has no renderer for this",
+    "proton-applies": "Proton already does this for this game",
+    "proton-ignores": "This Proton version ignores this setting",
+    "gate-unknown": "Needs a newer steamtrain",
+    "already-set": "Already in the launch options",
+    "conflict": "Conflicts with a better match",
+    "needs-local-value": "Needs your display settings",
+    "unknown-flag": "Not in the suggestion data",
+    "anti-cheat": "Mod hook in a game with anti-cheat",
+}
+
+DATA_STATUS_TEXT = {
+    client.DATA_OK: "Suggestion data is current.",
+    client.DATA_MISSING: "No suggestion data. Install the steamtrain-data package.",
+    client.DATA_STALE: "Suggestion data is old. Update the steamtrain-data package.",
+    client.DATA_UNSUPPORTED: "Suggestion data is newer than steamtrain. Update steamtrain.",
+    client.DATA_INVALID: "Suggestion data is damaged. Reinstall the steamtrain-data package.",
 }
 
 
@@ -171,4 +211,221 @@ class GameTableModel(QAbstractTableModel):
                 return f"{row.name}: {row.status_text}"
             return self.data(index, Qt.ItemDataRole.DisplayRole)
 
+        return None
+
+
+# ------------------------------------------------------------- suggestions
+
+SUG_COL_GAME = 0
+SUG_COL_OPTION = 1
+SUG_COL_KIND = 2
+SUG_COL_EVIDENCE = 3
+SUG_COL_STATUS = 4
+
+SUGGESTION_HEADERS = ["Game", "Launch option", "Kind", "Evidence", "Status"]
+
+
+class SuggestionRow:
+    """One `suggestion` record, with the game's name joined in."""
+
+    __slots__ = ("appid", "name", "flag", "tier", "source", "token", "evidence",
+                 "mod", "accepted", "blocked_by", "works_with", "game_updated")
+
+    def __init__(self, record, name):
+        self.appid = record.get("appid", "")
+        self.name = name or self.appid
+        self.flag = record.get("flag", "")
+        self.tier = record.get("tier")
+        self.source = record.get("source", "")
+        self.token = record.get("token", "")
+        self.evidence = record.get("evidence") or {}
+        self.mod = record.get("mod")
+        self.accepted = bool(record.get("accepted"))
+        self.blocked_by = record.get("blocked_by")
+        self.works_with = list(record.get("works_with") or [])
+        self.game_updated = bool(record.get("game_updated"))
+
+    @property
+    def applies(self):
+        return self.blocked_by is None
+
+    @property
+    def acceptable(self):
+        """Nothing stops it applying here, and it is not accepted yet, or was
+        accepted for an earlier build of the game (accepting again confirms
+        it for this one)."""
+        return self.applies and (not self.accepted or self.game_updated)
+
+    @property
+    def kind_text(self):
+        if self.tier is None:
+            text = "Accepted"
+        else:
+            # an unknown tier from a newer Core is shown verbatim
+            text = TIER_TEXT.get(self.tier, self.tier)
+        return f"{text} (for mods)" if self.mod else text
+
+    @property
+    def kind_tooltip(self):
+        if self.tier is None:
+            return "You accepted this earlier. This month's data no longer lists it for this game."
+        tip = TIER_TOOLTIP.get(self.tier, "")
+        if self.mod:
+            tip += f" It loads a mod ({self.mod}); only use it if you mod this game."
+        return tip.strip()
+
+    @property
+    def evidence_text(self):
+        if self.source == client.SOURCE_ACCEPTED:
+            return "accepted earlier; no longer in the data for this game"
+        if self.source == client.SOURCE_COLD_START:
+            return "a guess: no reports for this game yet"
+        used = self.evidence.get("used", 0)
+        reports = self.evidence.get("reports", 0)
+        scope = self.evidence.get("scope", "")
+        if not reports:
+            return f"common on {scope}; not in this game's reports"
+        since = self.evidence.get("since")
+        return f"{used} of {reports} {scope} reports" + (f" since {since}" if since else "")
+
+    @property
+    def blocked_text(self):
+        if self.blocked_by is None:
+            return ""
+        text = BLOCKED_TEXT.get(self.blocked_by, self.blocked_by)
+        if self.works_with:
+            text += f" (works with {self.works_with[0]})"
+        return text
+
+    @property
+    def status_text(self):
+        if self.accepted and self.applies and self.game_updated:
+            return "Accepted; the game has updated since"
+        if self.accepted:
+            return ("Accepted" if self.applies
+                    else f"Accepted, but no longer applies: {self.blocked_text}")
+        return "Available" if self.applies else self.blocked_text
+
+    @property
+    def status_tooltip(self):
+        if self.accepted and self.applies and self.game_updated:
+            return ("The game has updated since you accepted this, and the "
+                    "update may have fixed what it was for. steamtrain still "
+                    "writes it. Accept it again to keep it for this version, or "
+                    "remove it.")
+        if self.accepted and self.applies:
+            return "steamtrain adds this to the game's launch options when it applies."
+        if self.accepted:
+            return ("steamtrain still writes this, because you accepted it. "
+                    "Remove it if you no longer want it.")
+        if self.applies:
+            return "Accept it to have steamtrain add it on the next apply."
+        tip = (f"Not offered here: {self.blocked_text}. "
+               f"(Reported by steamtrain as {self.blocked_by!r}.)")
+        if self.works_with:
+            tip += (" Installed Proton versions that would use it: "
+                    + ", ".join(self.works_with) + ". You can choose one for "
+                    "this game in Steam: Properties, Compatibility.")
+        return tip
+
+
+def suggestion_rows_from_run(run):
+    """Display rows: one per suggestion record, named from its game record."""
+    names = {appid: game.get("name") for appid, game in run.games_by_appid().items()}
+    return [SuggestionRow(record, names.get(record.get("appid", "")))
+            for record in run.of_kind(client.KIND_SUGGESTION)]
+
+
+class SuggestionTableModel(QAbstractTableModel):
+    """Read-only. Accepting goes through `steamtrain accept`, never here.
+
+    Rows that do not apply here are hidden unless `show_blocked` is set; an
+    accepted row is always shown, because it is written either way.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._all = []
+        self._rows = []
+        self._show_blocked = False
+
+    def set_rows(self, rows):
+        self.beginResetModel()
+        self._all = list(rows)
+        self._refilter()
+        self.endResetModel()
+
+    def set_show_blocked(self, show):
+        self.beginResetModel()
+        self._show_blocked = bool(show)
+        self._refilter()
+        self.endResetModel()
+
+    def _refilter(self):
+        self._rows = [row for row in self._all
+                      if row.applies or row.accepted or self._show_blocked]
+
+    @property
+    def all_rows(self):
+        """Every row, shown or not."""
+        return list(self._all)
+
+    @property
+    def hidden_count(self):
+        return len(self._all) - len(self._rows)
+
+    def stale_accepted(self):
+        return [row for row in self._all if row.accepted and not row.applies]
+
+    def updated_accepted(self):
+        """Accepted rows that still apply, for a game that updated since."""
+        return [row for row in self._all
+                if row.accepted and row.applies and row.game_updated]
+
+    def row(self, index):
+        return self._rows[index]
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(SUGGESTION_HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if role != Qt.ItemDataRole.DisplayRole:
+            return None
+        if orientation == Qt.Orientation.Horizontal:
+            return SUGGESTION_HEADERS[section]
+        return section + 1
+
+    def flags(self, index):
+        if not index.isValid():
+            return Qt.ItemFlag.NoItemFlags
+        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        row = self._rows[index.row()]
+        column = index.column()
+        if role == Qt.ItemDataRole.DisplayRole:
+            return {
+                SUG_COL_GAME: row.name,
+                SUG_COL_OPTION: row.token,
+                SUG_COL_KIND: row.kind_text,
+                SUG_COL_EVIDENCE: row.evidence_text,
+                SUG_COL_STATUS: row.status_text,
+            }.get(column)
+        if role == Qt.ItemDataRole.ToolTipRole:
+            if column == SUG_COL_KIND:
+                return row.kind_tooltip
+            if column == SUG_COL_STATUS:
+                return row.status_tooltip
+            if column == SUG_COL_OPTION:
+                return f"{row.token}\n({row.flag})"
+            return None
+        if role == Qt.ItemDataRole.AccessibleTextRole:
+            if column == SUG_COL_STATUS:
+                return f"{row.name}, {row.token}: {row.status_text}"
+            return self.data(index, Qt.ItemDataRole.DisplayRole)
         return None

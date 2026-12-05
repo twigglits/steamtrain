@@ -188,6 +188,19 @@ fn read_launch_options(localconfig: &Path) -> Result<BTreeMap<String, String>, A
     Ok(out)
 }
 
+/// Every appid's non-empty LaunchOptions across all Steam accounts. Read-only.
+pub fn current_options(root: &Path) -> Result<BTreeMap<String, Vec<String>>, ApplyError> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (_, localconfig) in steam::user_localconfigs(root) {
+        for (appid, options) in read_launch_options(&localconfig)? {
+            if !options.is_empty() {
+                out.entry(appid).or_default().push(options);
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn decide(current: &str, proposed: &str, last_written: Option<&str>) -> Action {
     if current == proposed {
         return Action::SkipUnchanged;

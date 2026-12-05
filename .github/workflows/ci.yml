@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: ShellCheck shell scripts
-        run: shellcheck install.sh uninstall.sh scripts/next-version.sh scripts/verify-package.sh
+        run: shellcheck install.sh uninstall.sh scripts/next-version.sh scripts/verify-package.sh scripts/verify-data-package.sh
 
   boundaries:
     runs-on: ubuntu-latest
@@ -124,6 +124,12 @@ jobs:
           else
             echo "::warning::steamtrain_gui/ is absent - the GUI package was NOT built or verified in this run"
           fi
+          # The data package's real content comes from the monthly Data
+          # workflow; a placeholder is enough to keep its packaging tested.
+          printf '{"format":1}\n' > dist/stage/suggestions.json
+          for format in deb rpm; do
+            STEAMTRAIN_DATA_VERSION=2000.1.0 nfpm package -f packaging/nfpm-data.yaml -p "$format" -t dist/
+          done
           rm -rf dist/stage
           ls -l dist/
       - name: The Core package must declare no dependencies
@@ -149,12 +155,18 @@ jobs:
           - image: debian:13
             install: apt-get update -qq && apt-get install -y -qq /dist/steamtrain_*_amd64.deb
             remove: apt-get remove -y -qq steamtrain
+            data_install: apt-get update -qq && apt-get install -y -qq /dist/steamtrain-data_*_all.deb
+            data_remove: apt-get remove -y -qq steamtrain-data
           - image: ubuntu:24.04
             install: apt-get update -qq && apt-get install -y -qq /dist/steamtrain_*_amd64.deb
             remove: apt-get remove -y -qq steamtrain
+            data_install: apt-get update -qq && apt-get install -y -qq /dist/steamtrain-data_*_all.deb
+            data_remove: apt-get remove -y -qq steamtrain-data
           - image: fedora:latest
             install: dnf install -y -q /dist/steamtrain-[0-9]*.x86_64.rpm
             remove: dnf remove -y -q steamtrain
+            data_install: dnf install -y -q /dist/steamtrain-data-*.noarch.rpm
+            data_remove: dnf remove -y -q steamtrain-data
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
@@ -168,3 +180,10 @@ jobs:
             -v "$PWD/scripts/verify-package.sh:/verify.sh:ro" \
             "${{ matrix.image }}" \
             sh /verify.sh "${{ matrix.install }}" "${{ matrix.remove }}"
+      - name: Install, verify and remove the data package
+        run: |
+          docker run --rm \
+            -v "$PWD/dist:/dist:ro" \
+            -v "$PWD/scripts/verify-data-package.sh:/verify.sh:ro" \
+            "${{ matrix.image }}" \
+            sh /verify.sh "${{ matrix.data_install }}" "${{ matrix.data_remove }}"

@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::codes::Guardrail;
+use crate::codes::{BlockedBy, Guardrail};
 use crate::proc::{self, CommandRunner};
 
 pub const PACKAGED_BIN: &str = "/usr/bin/steamtrain";
@@ -34,6 +34,15 @@ pub struct Finding {
     pub message: String,
     pub paths: Vec<String>,
     pub fixable: bool,
+    /// For an accepted suggestion that no longer applies: which one, and why.
+    pub accepted: Option<AcceptedProblem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedProblem {
+    pub appid: String,
+    pub flag: String,
+    pub blocked_by: BlockedBy,
 }
 
 /// What `diagnose` is allowed to look at. Every field is injectable because
@@ -157,6 +166,7 @@ pub fn diagnose(options: &Options) -> Vec<Finding> {
             .map(|path| path.display().to_string())
             .collect(),
         fixable: true,
+        accepted: None,
     }]
 }
 

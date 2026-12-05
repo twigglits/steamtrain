@@ -244,3 +244,141 @@ class RealCoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(CORE is None, SKIP_REASON)
+class SuggestRoundTripTest(unittest.TestCase):
+    """`suggest` and `accept` through the client, against the real Core.
+
+    The Core detects this machine's GPU, so the fixture table carries the same
+    entries under every GPU key.
+    """
+
+    ENTRIES = [
+        {"flag": "skip_launcher", "tier": "likely", "p": 0.7, "used": 41, "reports": 58,
+         "since": "2024-11", "token": "--launcher-skip"},
+        {"flag": "nvapi", "tier": "possible", "p": 0.3, "used": 6, "reports": 58,
+         "since": "2024-11", "token": "PROTON_ENABLE_NVAPI=1"},
+        {"flag": "gamemode", "tier": "popular", "p": 0.3, "used": 6, "reports": 58,
+         "since": "2024-11", "token": "gamemoderun"},
+    ]
+
+    def setUp(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from tests.coreproc import make_bindir, make_manifest, make_steam_root, make_user
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.steam_root = make_steam_root(self.base)
+        make_manifest(self.steam_root, "200", "Windows Game", "WindowsGame")
+        (self.steam_root / "steamapps" / "compatdata" / "200").mkdir(parents=True)
+        make_user(self.steam_root, "111")
+        self.bindir = make_bindir(self.base)
+        self.data = self.base / "suggestions.json"
+        flags = {
+            "skip_launcher": {"kind": "fix", "position": "arg", "token": "--launcher-skip",
+                              "conflicts": [], "gate": {}},
+            "nvapi": {"kind": "fix", "position": "env", "token": "PROTON_ENABLE_NVAPI=1",
+                      "conflicts": [], "gate": {"vendor": ["nvidia"]}},
+            "gamemode": {"kind": "pref", "position": "wrap", "token": "gamemoderun",
+                         "conflicts": [], "gate": {}},
+        }
+        keys = ["nvidia", "amd", "intel", "steamdeck", "unknown"]
+        self.data.write_text(json.dumps({
+            "format": 1, "data_through": "2099-01-01", "built": "2026-12-04",
+            "attribution": "fixture", "flags": flags,
+            "games": {"200": {key: self.ENTRIES for key in keys}}, "cold_start": {}}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_core(self, *args):
+        import os
+        with mock.patch.dict(os.environ, {"PATH": self.bindir}):
+            return client.run([
+                *args,
+                "--steam-root", str(self.steam_root),
+                "--state-dir", str(self.base / "state"),
+                "--config", str(self.base / "config.json"),
+                "--data", str(self.data),
+            ])
+
+    def test_the_panel_rows_come_straight_from_the_core(self):
+        try:
+            from steamtrain_gui import models
+        except ImportError:
+            self.skipTest("PyQt6 not installed")
+        rows = models.suggestion_rows_from_run(self.run_core("suggest"))
+        self.assertTrue(rows)
+        self.assertEqual({"Windows Game"}, {row.name for row in rows})
+        skip = next(row for row in rows if row.flag == "skip_launcher")
+        self.assertEqual("Likely needed", skip.kind_text)
+        self.assertTrue(skip.acceptable)
+        self.run_core("accept", "200", "skip_launcher")
+        rows = models.suggestion_rows_from_run(self.run_core("suggest"))
+        skip = next(row for row in rows if row.flag == "skip_launcher")
+        self.assertEqual("Accepted", skip.status_text)
+
+    def test_doctor_install_only_is_understood_and_quick(self):
+        run = self.run_core_plain("doctor", "--install-only")
+        self.assertEqual([], run.of_kind(client.KIND_FINDING))
+
+    def run_core_plain(self, *args):
+        import os
+        with mock.patch.dict(os.environ, {"PATH": self.bindir}):
+            return client.run([*args, "--config", str(self.base / "config.json")])
+
+    def test_suggestions_use_the_vocabulary_the_client_mirrors(self):
+        run = self.run_core("suggest")
+        self.assertTrue(run.ok)
+        self.assertEqual(client.DATA_OK, run.result["data"]["status"])
+        suggestions = run.of_kind(client.KIND_SUGGESTION)
+        self.assertEqual({"skip_launcher", "nvapi", "gamemode"},
+                         {s["flag"] for s in suggestions})
+        tiers = {client.TIER_LIKELY, client.TIER_POSSIBLE, client.TIER_POPULAR}
+        for suggestion in suggestions:
+            self.assertEqual("200", suggestion["appid"])
+            self.assertIn(suggestion["tier"], tiers)
+            self.assertIn("blocked_by", suggestion)
+
+    def test_models_has_words_for_every_suggestion_code(self):
+        try:
+            from steamtrain_gui import models
+        except ImportError:
+            self.skipTest("PyQt6 not installed")
+        import re
+        from pathlib import Path
+        codes = (Path(__file__).resolve().parent.parent / "src" / "codes.rs").read_text()
+        blocked = set(re.findall(r'BlockedBy::\w+ => "([a-z-]+)"', codes))
+        self.assertTrue(blocked)
+        self.assertEqual(blocked, set(models.BLOCKED_TEXT))
+        statuses = set(re.findall(r'DataStatus::\w+ => "([a-z-]+)"', codes))
+        self.assertEqual(statuses, set(models.DATA_STATUS_TEXT))
+        tiers = set(re.findall(r'Tier::\w+ => "([a-z-]+)"', codes))
+        self.assertEqual(tiers, set(models.TIER_TEXT))
+        self.assertEqual(tiers, set(models.TIER_TOOLTIP))
+
+    def test_accept_then_remove_round_trips(self):
+        run = self.run_core("accept", "200", "skip_launcher")
+        self.assertTrue(run.ok, run.result)
+        self.assertEqual(["skip_launcher"], run.result["accepted"])
+        scan = self.run_core_plain("scan")
+        change = [c for c in scan.of_kind(client.KIND_CHANGE) if c["appid"] == "200"][0]
+        self.assertTrue(change["proposed"].endswith("%command% --launcher-skip"), change)
+
+        run = self.run_core("accept", "200", "skip_launcher", "--remove")
+        self.assertEqual(["skip_launcher"], run.result["removed"])
+        self.assertEqual([], run.result["accepted"])
+
+    def run_core_plain(self, *args):
+        import os
+        with mock.patch.dict(os.environ, {"PATH": self.bindir}):
+            return client.run([
+                *args,
+                "--steam-root", str(self.steam_root),
+                "--state-dir", str(self.base / "state"),
+                "--config", str(self.base / "config.json"),
+            ])

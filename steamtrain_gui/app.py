@@ -19,6 +19,9 @@ from .window import FirstRunDialog, MainWindow, MigrationDialog
 
 ICON_NAME = "steamtrain"
 LEGACY_SHADOWING = "legacy-install-shadowing"
+# An accepted suggestion that no longer applies. The window shows these in its
+# Suggestions tab from `suggest`, so the startup check skips them.
+ACCEPTED_NOT_APPLYING = "accepted-not-applying"
 LEGACY_TIMER_KEY = "legacy_timer_disabled"
 
 
@@ -65,13 +68,23 @@ def check_core():
         return None, str(exc)
 
 
-def doctor_findings():
-    """Findings, or None when doctor could not be consulted at all."""
-    try:
-        run = client.run(["doctor"])
-    except (client.CoreNotFound, client.ProtocolError, OSError):
-        return None
-    return run.of_kind(client.KIND_FINDING)
+def doctor_findings(run=client.run):
+    """Findings, or None when doctor could not be consulted at all.
+
+    Asks for the install checks only: checking accepted suggestions reads
+    every Proton build, which the Suggestions tab does on demand. The Core on
+    PATH may be the old install this check exists to find, which knows no
+    `--install-only`, so a refusal falls back to plain `doctor`.
+    """
+    for args in (["doctor", "--install-only"], ["doctor"]):
+        try:
+            result = run(args)
+        except client.ProtocolError:
+            continue
+        except (client.CoreNotFound, OSError):
+            return None
+        return result.of_kind(client.KIND_FINDING)
+    return None
 
 
 def shadowing_finding(findings):

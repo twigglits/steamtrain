@@ -363,7 +363,7 @@ fn dump_block(block: &Block, depth: usize, out: &mut Vec<u8>) {
 }
 
 fn indent(depth: usize, out: &mut Vec<u8>) {
-    out.extend(std::iter::repeat(b'\t').take(depth));
+    out.extend(std::iter::repeat_n(b'\t', depth));
 }
 
 fn escape_into(bytes: &[u8], out: &mut Vec<u8>) {
