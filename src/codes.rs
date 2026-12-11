@@ -143,6 +143,11 @@ pub enum BlockedBy {
     Conflict,
     /// The token needs a value only local detection can fill (resolution, cores).
     NeedsLocalValue,
+    /// The token runs the game through a program that is not installed (e.g.
+    /// `mangohud` without MangoHud). Steam could not start the game through
+    /// it, so unlike the other reasons this one also keeps an accepted token
+    /// out of what `apply` writes.
+    NeedsProgram,
     /// `accept` only: the data has no such flag, or no safe token for it here.
     UnknownFlag,
     /// A mod-loader DLL hook for a game whose files show an anti-cheat, which
@@ -165,6 +170,7 @@ impl BlockedBy {
             BlockedBy::AlreadySet => "already-set",
             BlockedBy::Conflict => "conflict",
             BlockedBy::NeedsLocalValue => "needs-local-value",
+            BlockedBy::NeedsProgram => "needs-program",
             BlockedBy::UnknownFlag => "unknown-flag",
             BlockedBy::AntiCheat => "anti-cheat",
         }
@@ -232,6 +238,7 @@ mod tests {
         assert_eq!(BlockedBy::GateVendor.as_str(), "gate-vendor");
         assert_eq!(BlockedBy::AlreadySet.as_str(), "already-set");
         assert_eq!(BlockedBy::NeedsLocalValue.as_str(), "needs-local-value");
+        assert_eq!(BlockedBy::NeedsProgram.as_str(), "needs-program");
         assert_eq!(DataStatus::Missing.as_str(), "missing");
         assert_eq!(DataStatus::Stale.as_str(), "stale");
     }

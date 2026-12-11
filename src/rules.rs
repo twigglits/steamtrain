@@ -392,7 +392,8 @@ fn env_names(token: &str) -> Vec<String> {
 /// Steam runs launch options through a shell, so the order is fixed:
 /// environment, then wrappers (in `suggest::WRAPPERS` order), then
 /// `%command%`, then game arguments. An accepted assignment replaces the
-/// baseline's assignment of the same variable rather than repeating it.
+/// baseline's assignment of the same variable rather than repeating it, and
+/// an accepted wrapper is written only while its program is installed.
 fn compose(game: &Game, profile: &SystemProfile, config: &Config) -> String {
     let (mut env, mut wrappers) = baseline_parts(game, profile, config);
     let mut args: Vec<String> = Vec::new();
@@ -403,7 +404,18 @@ fn compose(game: &Game, profile: &SystemProfile, config: &Config) -> String {
                 env.retain(|part| !env_names(part).iter().any(|n| names.contains(n)));
                 &mut env
             }
-            Position::Wrap => &mut wrappers,
+            Position::Wrap => {
+                // Steam starts the game through every wrapper, so one whose
+                // program is missing would stop the game from starting. It
+                // stays accepted and is left out until the program is
+                // installed, as the baseline leaves out its own wrappers.
+                let installed = suggest::wrapper_program(&accepted.token)
+                    .is_some_and(|program| profile.has_program(program));
+                if !installed {
+                    continue;
+                }
+                &mut wrappers
+            }
             Position::Arg => &mut args,
         };
         if !target.contains(&accepted.token) {

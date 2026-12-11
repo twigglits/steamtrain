@@ -104,6 +104,31 @@ pub fn wrapper_rank(token: &str) -> Option<usize> {
     })
 }
 
+/// The program a wrapper token runs the game through: its first word.
+pub fn wrapper_program(token: &str) -> Option<&str> {
+    token.split(' ').next().filter(|word| !word.is_empty())
+}
+
+/// The program a token needs installed to work, and whether it is here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Requires {
+    pub program: String,
+    pub installed: bool,
+}
+
+/// What `token` needs installed: a wrapper's program. Environment and
+/// argument tokens run nothing of their own, so they need nothing.
+pub fn requires(position: Position, token: &str, local: &Local) -> Option<Requires> {
+    if position != Position::Wrap {
+        return None;
+    }
+    let program = wrapper_program(token)?;
+    Some(Requires {
+        program: program.to_string(),
+        installed: local.programs.contains(program),
+    })
+}
+
 fn fills(placeholder: &str, word: &str) -> bool {
     let ok = |max: usize, allowed: &dyn Fn(u8) -> bool| {
         !word.is_empty() && word.len() <= max && word.bytes().all(allowed)
@@ -463,6 +488,8 @@ pub struct Local {
     pub cores: Option<String>,
     /// Steam runs as the Flatpak.
     pub flatpak: Option<bool>,
+    /// The `WRAPPERS` programs found on PATH (`SystemProfile::has_program`).
+    pub programs: BTreeSet<&'static str>,
 }
 
 /// ml/features.py:distro_family, which the cold-start rules test.
@@ -533,6 +560,11 @@ impl Local {
             display: None,
             cores: None,
             flatpak: None,
+            programs: WRAPPERS
+                .iter()
+                .filter_map(|template| wrapper_program(template))
+                .filter(|program| profile.has_program(program))
+                .collect(),
         }
     }
 
@@ -801,9 +833,9 @@ impl Data {
     }
 
     /// What `accept` stores for `flag` on `appid`, or why it cannot: the flag
-    /// must be in the data with a safe token, pass its gates here, have every
-    /// placeholder filled from local detection, and not hook a mod into a game
-    /// that ships anti-cheat.
+    /// must be in the data with a safe token, pass its gates here, run only a
+    /// program that is installed, have every placeholder filled from local
+    /// detection, and not hook a mod into a game that ships anti-cheat.
     pub fn acceptable(
         &self,
         appid: &str,
@@ -819,6 +851,9 @@ impl Data {
         let (position, token, mod_hint) = self
             .token_for(appid, flag, local, tool)
             .ok_or(BlockedBy::UnknownFlag)?;
+        if requires(position, &token, local).is_some_and(|r| !r.installed) {
+            return Err(BlockedBy::NeedsProgram);
+        }
         if let Some(blocked) = proton_check(spec, position, &token, facts) {
             return Err(blocked);
         }
@@ -919,6 +954,9 @@ pub struct Suggestion {
     pub accepted: bool,
     /// Accepted for an earlier build of the game: it has updated since.
     pub game_updated: bool,
+    /// The program a wrapper token runs the game through, and whether it is
+    /// installed. None for a token that needs nothing installed.
+    pub requires: Option<Requires>,
 }
 
 /// What `suggest` needs about one installed game.
@@ -1006,12 +1044,20 @@ pub fn for_game(data: &Data, view: &GameView, local: &Local) -> Vec<Suggestion> 
                 .accepted
                 .get(&entry.flag)
                 .map_or(Position::Env, |a| a.0);
+            // ...except a wrapper whose program is missing, which is left
+            // out of what is written (`rules::compose`): say that instead
+            let requires = requires(position, &entry.token, local);
+            let blocked_by = match &requires {
+                Some(r) if !r.installed => BlockedBy::NeedsProgram,
+                _ => BlockedBy::UnknownFlag,
+            };
             out.push(Suggestion {
                 accepted,
                 game_updated: game_updated(view, &entry.flag),
                 kind: String::new(),
                 position,
-                blocked_by: Some(BlockedBy::UnknownFlag),
+                blocked_by: Some(blocked_by),
+                requires,
                 entry,
             });
             continue;
@@ -1022,7 +1068,19 @@ pub fn for_game(data: &Data, view: &GameView, local: &Local) -> Vec<Suggestion> 
         // An accepted flag is reported as accepted, not as already set by the
         // options it was composed into; only a gate can still block it.
         let hooks_anti_cheat = entry.mod_hint.is_some() && view.facts.anti_cheat.is_some();
+        // An accepted token is checked where it is written: the position
+        // stored with it, should the data have moved the flag since.
+        let written_at = view
+            .accepted
+            .get(&entry.flag)
+            .map_or(spec.position, |a| a.0);
+        let requires = requires(written_at, &entry.token, local);
+        let missing_program = requires.as_ref().is_some_and(|r| !r.installed);
+        // A missing program comes before a missing display or core value, and
+        // before "already set": it is the one reason that breaks the game, so
+        // it is the one to name when the token is in the options by hand.
         let blocked_by = gate_failure(&spec.gate, local, variant, &view.facts)
+            .or_else(|| missing_program.then_some(BlockedBy::NeedsProgram))
             .or_else(|| proton_check(spec, spec.position, &entry.token, &view.facts))
             .or_else(|| hooks_anti_cheat.then_some(BlockedBy::AntiCheat))
             .or_else(|| {
@@ -1042,6 +1100,7 @@ pub fn for_game(data: &Data, view: &GameView, local: &Local) -> Vec<Suggestion> 
             kind: spec.kind.clone(),
             position: spec.position,
             blocked_by,
+            requires,
             entry,
         });
     }

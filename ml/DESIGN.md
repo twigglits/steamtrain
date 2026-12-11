@@ -174,6 +174,16 @@ Read-only, and safe to run with Steam open. `src/suggest.rs`, `cli::cmd_suggest`
 4. Block a suggestion, and say why in `blocked_by`, when:
    - a gate fails (`gate-vendor`, `gate-kernel`, `gate-session`, `gate-deck`,
      `gate-proton-variant`), or names a predicate this Core does not know (`gate-unknown`);
+   - its token runs the game through a program that is not installed (`needs-program`). A
+     wrapper's first word is a program (`prime-run`, `taskset`, `gamescope`, `gamemoderun`,
+     `mangohud`), looked up on the host's `PATH` with the rest of the profile
+     (`SystemProfile::has_program`). Steam starts the game through every wrapper in its launch
+     options, so one that is missing stops the game from starting at all. This comes before the
+     checks below, so it is also the reason given for a wrapper someone put in the launch
+     options by hand. The host's `PATH` is where a native Steam finds the program; what a
+     Flatpak Steam has inside its sandbox (the
+     `org.freedesktop.Platform.VulkanLayer.MangoHud` extension) is not looked at, here or in
+     the baseline;
    - its token has a placeholder local detection could not fill (`needs-local-value`). Display
      placeholders come from the monitor's EDID (native resolution at its highest refresh), and
      `{p_cores}` from the P-cores or the X3D V-cache die; the filled token is what is shown,
@@ -214,7 +224,7 @@ Records (additive, so no `jsonio::VERSION` bump). The flag's kind is `category`,
 {"v":1,"kind":"suggestion","appid":"1091500","flag":"skip_launcher","category":"fix",
  "tier":"possible","source":"table","position":"arg","token":"--launcher-skip","p":0.19,
  "evidence":{"used":41,"reports":214,"scope":"nvidia","since":"2024-11"},
- "mod":null,"accepted":false,"blocked_by":null}
+ "mod":null,"accepted":false,"blocked_by":null,"requires":null}
 {"v":1,"kind":"result","ok":true,"outcome":"ok",
  "data":{"status":"ok","through":"2026-11-02","path":"/usr/share/steamtrain/suggestions.json"},
  "gpu_key":"nvidia","counts":{"games":3,"likely":1,"possible":4,"popular":6,"accepted":1,"blocked":5}}
@@ -227,7 +237,9 @@ still written, sorted first. A `proton-ignores` record carries `works_with`, the
 builds (folder names) that read every `PROTON_*` setting in its token; it is null otherwise.
 `game_updated` is true for an accepted flag whose recorded `build` differs from the game's
 installed build: the game has updated since, and the user may want to check it again. It is not a
-block, and false when either build is unknown. Each record also carries
+block, and false when either build is unknown. `requires` is null for an environment or argument
+token and `{"program": "mangohud", "installed": false}` for a wrapper: the program it runs the
+game through and whether that is installed, whatever `blocked_by` says. Each record also carries
 the game's detected `engine`, `anti_cheat` and `graphics_apis` (each null when unknown; the API
 scan runs only for a game with an `api`-gated candidate), and the result a `local` object:
 `cpu_class`, `gpu_series`, `display` (`width`, `height`, `refresh`) and `preferred_cores`. New
@@ -244,7 +256,9 @@ Besides the install check, `doctor` evaluates accepted suggestions as `suggest` 
 `--steam-root`, `--config` and `--data`). Each accepted flag that no longer applies is a finding
 with code `accepted-not-applying`, `fixable: false`, and `appid`, `flag` and `blocked_by`
 fields, and doctor exits 2. Accepted flags are kept and still written (the user's choice of
-2026-12-05, §9 Q4); the finding says how to remove one. `--fix` runs the repair only when an
+2026-12-05, §9 Q4); the finding says how to remove one. The exception is a wrapper whose
+program is not installed, which is kept but left out of what is written (see Composing accepted
+flags); its finding says so, and names the program to install. `--fix` runs the repair only when an
 install finding is present. A corrupt `config.json` is a `config-invalid` finding.
 `--install-only` skips the accepted check. The GUI's startup check uses it, and falls back to
 plain `doctor` for a Core that predates the flag, since that Core may be the shadowing install
@@ -269,7 +283,7 @@ Steam: `apply` writes the result.
   change what a user accepted, and accepted flags survive a game dropping out of the table.
 - The token comes from this GPU key's table entry, then another key's, then the vocabulary
   default. A flag is refused when the data has no safe token for it (`unknown-flag`), a gate
-  fails here, or the token needs a local value. Refusal is all or nothing: the result has
+  fails here, its program is not installed (`needs-program`), or the token needs a local value. Refusal is all or nothing: the result has
   `ok: false` and `refused: [{"flag", "reason"}]`, exit 1, and nothing is written.
 - Two requested flags in one conflict group are refused (`conflict`). A flag that conflicts
   with an already-accepted one replaces it, and the result lists it in `replaced`.
@@ -285,7 +299,10 @@ options through a shell, so the order is fixed:
    the baseline's assignment of the same variable rather than repeating it.
 2. Wrappers, sorted into `suggest::WRAPPERS` order (`prime-run`, `taskset`, `gamescope`,
    `gamemoderun`, `mangohud`), so `gamemoderun` from the baseline and an accepted `prime-run`
-   come out as `prime-run gamemoderun`.
+   come out as `prime-run gamemoderun`. An accepted wrapper is written only while its program is
+   installed, as the baseline's own `gamemoderun` and `mangohud` are: `mangohud %command%`
+   without MangoHud is a game that does not start. It stays in `accepted`, so the next apply
+   after the program is installed writes it again.
 3. `%command%`, then accepted game arguments.
 
 `{auto}` in an `overrides` entry expands to that composed value. An override without `{auto}`
@@ -311,6 +328,13 @@ yourself; add `--launcher-skip` there" instead of failing silently.
   options that no longer apply.
 - A line shows what local detection found (GPU key and series, CPU class, display mode) and
   the data state and date.
+- A legend under it explains the helper programs: one line for each program the listed options
+  run the game through, from their `requires` (the word in the launch options, the program
+  behind it, what it does, and whether it is installed; when it is not, what to install). It
+  shows while those rows are hidden, since a missing program is the one reason a user can act
+  on. A row whose program is missing reads "Needs MangoHud, which is not installed", and an
+  accepted one "Accepted, but not written". Names and package hints are `models.HELPERS`; a
+  program it does not list goes by its own name.
 - **Accept selected** sends one `steamtrain accept APPID FLAG...` per game, for the selected
   rows that apply and are not yet accepted. Then it runs `apply --dry-run`, so the launch-options
   tab shows the result, and checks suggestions again. **Remove selected** sends `--remove` for
@@ -468,7 +492,10 @@ every code in `codes.rs`.
 4. **Accepted flags that stop applying:** *decided 2026-12-05: keep and flag.* An accepted flag
    that no longer applies (a new GPU, another Proton build, Proton or Steam now doing it) is
    still written. `suggest` reports it as accepted and blocked, and `doctor` reports it as
-   `accepted-not-applying`. The user removes it.
+   `accepted-not-applying`. The user removes it. One case is not written (2026-12-11): a
+   wrapper whose program is not installed (`needs-program`). The other reasons leave an option
+   that does nothing; this one leaves a game that does not start. It is still kept, reported the
+   same way, and written again once the program is installed.
 5. **Switching Proton builds:** *decided 2026-12-05: a hint only.* A `proton-ignores`
    suggestion names the installed builds that would read it (`works_with`). steamtrain never
    writes `config.vdf` to change a game's compat tool.

@@ -29,6 +29,26 @@ pub struct SystemProfile {
     pub has_gamemode: bool,
     pub has_mangohud: bool,
     pub has_gamescope: bool,
+    pub has_prime_run: bool,
+    pub has_taskset: bool,
+}
+
+impl SystemProfile {
+    /// True when `program` - what a wrapper in `suggest::WRAPPERS` runs the
+    /// game through - was found on PATH. Steam starts a game through every
+    /// wrapper in its launch options, so a missing one stops the game from
+    /// starting at all: a wrapper this is false for is never offered,
+    /// accepted or written. A program not tracked here is never there.
+    pub fn has_program(&self, program: &str) -> bool {
+        match program {
+            "gamemoderun" => self.has_gamemode,
+            "mangohud" => self.has_mangohud,
+            "gamescope" => self.has_gamescope,
+            "prime-run" => self.has_prime_run,
+            "taskset" => self.has_taskset,
+            _ => false,
+        }
+    }
 }
 
 /// How long nvidia-smi gets before it is killed. Matches the Python's
@@ -126,6 +146,8 @@ pub fn detect(probe: &dyn SystemProbe) -> SystemProfile {
         has_gamemode: probe.which("gamemoderun").is_some(),
         has_mangohud: probe.which("mangohud").is_some(),
         has_gamescope: probe.which("gamescope").is_some(),
+        has_prime_run: probe.which("prime-run").is_some(),
+        has_taskset: probe.which("taskset").is_some(),
     }
 }
 
@@ -478,8 +500,33 @@ mod tests {
                 "has_gamemode",
                 "has_mangohud",
                 "has_gamescope",
+                "has_prime_run",
+                "has_taskset",
             ]
         );
+    }
+
+    #[test]
+    fn every_wrapper_program_is_looked_up_on_path() {
+        // A wrapper added to `suggest::WRAPPERS` without a `has_*` field here
+        // would be blocked everywhere as not installed.
+        let programs: Vec<&str> = crate::suggest::WRAPPERS
+            .iter()
+            .filter_map(|template| crate::suggest::wrapper_program(template))
+            .collect();
+        assert_eq!(programs.len(), crate::suggest::WRAPPERS.len());
+
+        let none = detect(&FakeProbe::new(&[], AMD_FILES));
+        let mut probe = FakeProbe::new(&[], AMD_FILES);
+        for program in &programs {
+            assert!(!none.has_program(program), "{program}");
+            probe = probe.with_program(program);
+        }
+        let all = detect(&probe);
+        for program in &programs {
+            assert!(all.has_program(program), "{program}");
+        }
+        assert!(!all.has_program("sh"), "only wrapper programs are tracked");
     }
 
     #[test]
