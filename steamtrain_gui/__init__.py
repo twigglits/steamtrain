@@ -5,4 +5,4 @@ is MIT and dependency-free, and this half links PyQt6 and therefore carries
 the GPL. It runs the Core as a command and never imports it; see LICENSING.md.
 """
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
