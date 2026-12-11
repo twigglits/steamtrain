@@ -1,0 +1,137 @@
+# The steamtrain package: the CLI and the settings window, one artifact per
+# format. They were two packages (`steamtrain` and `steamtrain-gui`) up to
+# 0.7.1; one package means one file to download and no pair to keep in step.
+#
+# One config, every format. One variable drives it:
+#
+#   STEAMTRAIN_VERSION  the version being built
+#
+# The architecture is fixed at amd64 — Steam's Linux client is x86_64 only, so
+# a build for anything else ships a tool with no Steam to configure. nfpm
+# renders that as `_amd64.deb` and `.x86_64.rpm` per family. The window is pure
+# Python, but it travels with the binary, so the package is amd64 as a whole.
+#
+# The binary is read from a fixed staging path rather than from
+# target/<triple>/release, because nfpm does not expand environment variables
+# inside `contents.src` globs - only in fields like `version`. The build stages
+# it there first; see the recipe below.
+#
+# The binary itself still has no runtime dependency: it is statically linked
+# against musl, so it is not coupled to the glibc version of whatever machine
+# built it - Debian 12 ships 2.36 and a current CI runner has 2.39. The
+# package's one dependency is the window's. A CLI-only install without Qt is
+# the release tarball, which holds the same binary and nothing else.
+#
+#   cargo build --release --target x86_64-unknown-linux-musl
+#   install -Dm755 target/x86_64-unknown-linux-musl/release/steamtrain \
+#     dist/stage/steamtrain
+#   STEAMTRAIN_VERSION=0.8.0 nfpm package -f packaging/nfpm.yaml -p deb -t dist/
+name: steamtrain
+arch: amd64
+platform: linux
+version: ${STEAMTRAIN_VERSION}
+section: games
+priority: optional
+maintainer: twigglits <twigglits@users.noreply.github.com>
+vendor: twigglits
+homepage: https://github.com/twigglits/steamtrain
+# Two programs under two licences in one package: the Core (`/usr/bin/steamtrain`)
+# is MIT, the window (`steamtrain_gui`) links PyQt6 and is GPL-3.0-or-later.
+# Both licence texts ship in /usr/share/doc/steamtrain; see LICENSING.md.
+license: MIT AND GPL-3.0-or-later
+description: |
+  Set hardware-appropriate Steam launch options for installed games.
+  Scans the games you actually have on disk and generates conservative launch
+  options for your own GPU, session type and helper tools, instead of copying
+  options reported from someone else's hardware. Never overwrites an option
+  you set yourself, never writes while Steam is running, backs up before every
+  write, and can revert everything it did.
+  .
+  Holds the `steamtrain` command and its settings window. The window confirms
+  what was detected about your machine, lists the launch options proposed for
+  each installed game before anything is written, and repeats that every 30
+  minutes for newly installed games - while it is open, and only then: there
+  is no tray icon, no background process and no systemd timer.
+  .
+  Removing this package does not clear launch options it already set. Run
+  `steamtrain revert` first if you want them cleared.
+
+# PyQt6 rather than PySide6 because PySide6 is absent from Ubuntu 24.04 LTS.
+# The binding has the same package name in the deb and rpm families.
+depends:
+  - python3-pyqt6
+
+# Takes over from the separate `steamtrain-gui` package of 0.7.1 and earlier.
+# That package pins `steamtrain (= its own version)` and owns the window's
+# files, so without these lines an upgrade is refused: the package manager has
+# to be told the old one is gone for good. `replaces` becomes Replaces in a deb
+# and Obsoletes in an rpm. Obsoletes removes the old package by itself; a deb
+# needs Conflicts as well for that, so the deb alone gets one.
+replaces:
+  - steamtrain-gui
+provides:
+  - steamtrain-gui
+
+overrides:
+  deb:
+    conflicts:
+      - steamtrain-gui
+
+contents:
+  - src: ./dist/stage/steamtrain
+    dst: /usr/bin/steamtrain
+    file_info:
+      mode: 0755
+
+  # Owned explicitly so rpm removes them rather than leaving empty directories
+  # behind (dpkg happens to clean up after itself, so this only shows up on
+  # Fedora).
+  - dst: /usr/lib/steamtrain
+    type: dir
+  - dst: /usr/lib/steamtrain/steamtrain_gui
+    type: dir
+
+  # Globbed rather than copying the directory, so a stray __pycache__ from a
+  # local test run can never end up inside a release artifact.
+  - src: ./steamtrain_gui/*.py
+    dst: /usr/lib/steamtrain/steamtrain_gui/
+
+  - src: ./packaging/steamtrain-gui
+    dst: /usr/bin/steamtrain-gui
+    file_info:
+      mode: 0755
+
+  - src: ./packaging/steamtrain.desktop
+    dst: /usr/share/applications/steamtrain.desktop
+  - src: ./packaging/steamtrain.metainfo.xml
+    dst: /usr/share/metainfo/io.github.twigglits.steamtrain.metainfo.xml
+
+  - src: ./packaging/icons/steamtrain.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/steamtrain.svg
+  - src: ./packaging/icons/16x16.png
+    dst: /usr/share/icons/hicolor/16x16/apps/steamtrain.png
+  - src: ./packaging/icons/22x22.png
+    dst: /usr/share/icons/hicolor/22x22/apps/steamtrain.png
+  - src: ./packaging/icons/24x24.png
+    dst: /usr/share/icons/hicolor/24x24/apps/steamtrain.png
+  - src: ./packaging/icons/32x32.png
+    dst: /usr/share/icons/hicolor/32x32/apps/steamtrain.png
+  - src: ./packaging/icons/48x48.png
+    dst: /usr/share/icons/hicolor/48x48/apps/steamtrain.png
+  - src: ./packaging/icons/64x64.png
+    dst: /usr/share/icons/hicolor/64x64/apps/steamtrain.png
+  - src: ./packaging/icons/128x128.png
+    dst: /usr/share/icons/hicolor/128x128/apps/steamtrain.png
+  - src: ./packaging/icons/256x256.png
+    dst: /usr/share/icons/hicolor/256x256/apps/steamtrain.png
+
+  # LICENSE is the Core's (MIT), LICENSE.gui the window's (GPL-3.0-or-later),
+  # and LICENSING.md says which files each covers.
+  - src: ./LICENSE
+    dst: /usr/share/doc/steamtrain/LICENSE
+  - src: ./packaging/LICENSE.gui
+    dst: /usr/share/doc/steamtrain/LICENSE.gui
+  - src: ./LICENSING.md
+    dst: /usr/share/doc/steamtrain/LICENSING.md
+  - src: ./README.md
+    dst: /usr/share/doc/steamtrain/README.md

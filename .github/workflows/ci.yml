@@ -115,15 +115,8 @@ jobs:
           # the binary is staged at the fixed path the config names.
           install -Dm755 "target/$TARGET/release/steamtrain" dist/stage/steamtrain
           for format in deb rpm; do
-            nfpm package -f packaging/nfpm-core.yaml -p "$format" -t dist/
+            nfpm package -f packaging/nfpm.yaml -p "$format" -t dist/
           done
-          if [ -d steamtrain_gui ]; then
-            for format in deb rpm; do
-              nfpm package -f packaging/nfpm-gui.yaml -p "$format" -t dist/
-            done
-          else
-            echo "::warning::steamtrain_gui/ is absent - the GUI package was NOT built or verified in this run"
-          fi
           # The data package's real content comes from the monthly Data
           # workflow; a placeholder is enough to keep its packaging tested.
           printf '{"format":1}\n' > dist/stage/suggestions.json
@@ -132,14 +125,39 @@ jobs:
           done
           rm -rf dist/stage
           ls -l dist/
-      - name: The Core package must declare no dependencies
+      - name: The package must depend on PyQt6 alone and take over from steamtrain-gui
         run: |
           set -eu
-          depends=$(dpkg-deb -f dist/steamtrain_*_amd64.deb Depends || true)
-          if [ -n "$depends" ]; then
-            echo "Core package gained a dependency: $depends"; exit 1
+          deb=$(ls dist/steamtrain_*_amd64.deb)
+          field() { dpkg-deb -f "$deb" "$1" || true; }
+          # The binary is static, so the window's binding is the only thing a
+          # machine has to bring. A second dependency has to be a decision.
+          if [ "$(field Depends)" != "python3-pyqt6" ]; then
+            echo "Depends is '$(field Depends)', expected python3-pyqt6 alone"; exit 1
           fi
-          echo "Core package depends on nothing"
+          # Installs up to 0.7.1 have a separate steamtrain-gui pinned to the
+          # Core's exact version. Without Conflicts and Replaces the upgrade to
+          # the one package is refused; Provides keeps anything that names the
+          # old package satisfied.
+          for name in Conflicts Replaces Provides; do
+            if [ "$(field "$name")" != "steamtrain-gui" ]; then
+              echo "$name is '$(field "$name")', expected steamtrain-gui"; exit 1
+            fi
+          done
+          # Two programs, two licences: both texts travel with the package.
+          # Checked here and not after installing, because a minimized Ubuntu
+          # image has dpkg leave /usr/share/doc out.
+          # (grep reads the whole listing: with -q it would close the pipe
+          # early and dpkg-deb would report its tar as killed.)
+          for doc in LICENSE LICENSE.gui LICENSING.md; do
+            dpkg-deb -c "$deb" | grep " ./usr/share/doc/steamtrain/$doc\$" >/dev/null \
+              || { echo "package does not ship $doc"; exit 1; }
+          done
+          # One package per format, and nothing left of the pair.
+          if ls dist/steamtrain-gui* >/dev/null 2>&1; then
+            echo "a separate steamtrain-gui package was built"; exit 1
+          fi
+          echo "depends on python3-pyqt6, replaces steamtrain-gui, ships both licences"
       - uses: actions/upload-artifact@v4
         with:
           name: packages

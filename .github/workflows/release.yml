@@ -31,8 +31,8 @@ jobs:
             *) echo "Release must run on a v* tag ref, got $GITHUB_REF (dispatch this workflow on a tag)"; exit 1 ;;
           esac
           # Both halves: the GUI refuses to open when its own constant differs
-          # from the Core's, so a release that bumped only one is dead on
-          # arrival for every desktop user. This is the last gate before
+          # from the Core's, and they ship in one package, so a release that
+          # bumped only one is dead on arrival for every desktop user. This is the last gate before
           # artifacts are published, and it must hold for hand-cut tags too.
           core=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           gui=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' steamtrain_gui/__init__.py | head -n1)
@@ -81,14 +81,14 @@ jobs:
           # nfpm does not expand environment variables inside contents.src, so
           # the binary is staged at the fixed path the config names.
           install -Dm755 "target/$TARGET/release/steamtrain" dist/stage/steamtrain
-          for config in core gui; do
-            for format in deb rpm; do
-              nfpm package -f "packaging/nfpm-$config.yaml" -p "$format" -t dist/
-            done
+          for format in deb rpm; do
+            nfpm package -f packaging/nfpm.yaml -p "$format" -t dist/
           done
           rm -rf dist/stage
           ls -l dist/
 
+      # Also the CLI-only install: the packages bring the window and with it
+      # Qt, and this is the same static binary with nothing else.
       - name: Ship the bare binary too, for distributions with no package
         run: |
           set -eu

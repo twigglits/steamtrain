@@ -19,7 +19,7 @@ Nothing here is built yet. Code references are to commit 9559398.
 ## 1. Components
 
 ```
-ml/ (offline, Python)          steamtrain-data (ODbL)          steamtrain (Core, MIT)          steamtrain-gui (GPL)
+ml/ (offline, Python)          steamtrain-data (ODbL)          steamtrain: Core (MIT)          and its window (GPL)
  fetch → train → export  ──►   /usr/share/steamtrain/   ──►    suggest  --json  (read-only) ──► Suggestions panel
  monthly, in CI                suggestions.json                accept   --json  (config.json)    accept → apply
 ```

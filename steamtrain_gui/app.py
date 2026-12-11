@@ -124,12 +124,17 @@ def check_version_parity(gui_version, parent=None):
     except (client.CoreNotFound, client.ProtocolError, OSError):
         return None, True  # unreadable version is not worth blocking on
     if core != gui_version:
+        # One package ships both, so its own pair always matches: the Core
+        # found on PATH is some other copy, such as a source build in
+        # /usr/local/bin or a checkout this window is being run from.
         QMessageBox.critical(
             parent, "steamtrain",
-            "The two steamtrain packages do not match.\n\n"
-            f"Interface: {gui_version}\nCore: {core}\n\n"
-            "They speak a versioned protocol to each other, so install "
-            "matching versions of steamtrain and steamtrain-gui.")
+            "This window and the steamtrain command it runs are different "
+            "versions.\n\n"
+            f"Window: {gui_version}\nCommand: {core}\n\n"
+            "They speak a versioned protocol to each other, and the steamtrain "
+            "package installs a matching pair. Another copy of steamtrain is "
+            "being found first: remove it, or reinstall the package.")
         return core, False
     return core, True
 

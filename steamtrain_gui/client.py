@@ -151,7 +151,7 @@ def parse_stream(text):
             raise ProtocolError(
                 f"the installed steamtrain speaks wire format v{version}, but "
                 f"this interface understands v{PROTOCOL_VERSION}. The two "
-                f"packages are mismatched; install matching versions.")
+                f"are mismatched; reinstall the steamtrain package.")
         records.append(record)
     return records
 
@@ -213,7 +213,7 @@ def stream(args, on_record=None, executable="steamtrain", popen=None):
                 raise ProtocolError(
                     f"the installed steamtrain speaks wire format v{version}, "
                     f"but this interface understands v{PROTOCOL_VERSION}. The "
-                    f"two packages are mismatched; install matching versions.")
+                    f"two are mismatched; reinstall the steamtrain package.")
             records.append(record)
             if on_record is not None:
                 on_record(record)
