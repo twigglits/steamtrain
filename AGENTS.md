@@ -3,7 +3,7 @@
 
 ## steamtrain
 
-Sets hardware-appropriate Steam launch options on Linux. A static Rust CLI, the Core (`src/`), does all detection, planning and writing; the PyQt6 settings window (`steamtrain_gui/`) is a client that runs the Core with `--json`. BMad planning lives in `_bmad-output/` (gitignored; active initiative `initiative-steamtrain`), but its PRD and architecture predate the Rust Core and the one-window redesign — where they disagree with the code or `README.md`, trust the code.
+Sets hardware-appropriate Steam launch options on Linux. A static Rust CLI, the Core (`src/`), does all detection, planning and writing; the PyQt6 settings window (`steamtrain_gui/`) is a client that runs the Core with `--json`. One package per format (`packaging/nfpm.yaml`) ships both. BMad planning lives in `_bmad-output/` (gitignored; active initiative `initiative-steamtrain`), but its PRD and architecture predate the Rust Core and the one-window redesign — where they disagree with the code or `README.md`, trust the code.
 
 ## Policy
 
@@ -36,7 +36,7 @@ Sets hardware-appropriate Steam launch options on Linux. A static Rust CLI, the 
 - Only `plan_changes` and `plan_revert` may produce `Action::Set`: `apply_changes` rechecks that Steam is closed but not that a value was set by a human.
 - Treat VDF as bytes, never `String`; write only `localconfig.vdf`, through a temp file in its own directory and a rename.
 - In `src/`: spawn processes only through the `CommandRunner` in `proc.rs` and build paths only from `crate::home()` — tests swap both for fakes, so bypassing them reaches the real system.
-- In `steamtrain_gui/`: stdlib and PyQt6 only, as flat `*.py` files (a subpackage, data file or dependency also needs `packaging/nfpm-gui.yaml`); keep `client.py` and `system.py` free of Qt imports.
+- In `steamtrain_gui/`: stdlib and PyQt6 only, as flat `*.py` files (a subpackage, data file or dependency also needs `packaging/nfpm.yaml`); keep `client.py` and `system.py` free of Qt imports.
 - Add no tray icon, autostart entry, daemon, systemd unit or timer, or scheduling toggle — steamtrain runs only while its window is open; periodic work is a `QTimer` owned by `MainWindow` and stopped in `closeEvent`.
 - A corrupt `config.json` or `state.json` is a hard error, never a fallback to defaults, which would silently drop the user's `exclude` list.
 
@@ -48,3 +48,8 @@ Sets hardware-appropriate Steam launch options on Linux. A static Rust CLI, the 
 - Renaming a release artifact breaks the install commands in `README.md`; update them in the same change.
 
 <!-- /bmad:context -->
+
+## Packaging
+
+- Keep `replaces` and `provides` (and the deb's `conflicts`) on `steamtrain-gui` in `packaging/nfpm.yaml`: installs up to 0.7.1 have that separate package, pinned to the Core's exact version, and without them the upgrade to the one package is refused.
+- The Core binary must stay free of runtime dependencies although its package depends on PyQt6: the release tarball ships it alone, as the CLI-only install.

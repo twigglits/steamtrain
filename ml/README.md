@@ -1,7 +1,7 @@
 # steamtrain-ml: learning launch options from ProtonDB
 
-Offline research pipeline. Nothing here ships in the `steamtrain` or `steamtrain-gui`
-packages; `nfpm` packs neither this directory nor its output.
+Offline research pipeline. Nothing here ships in the `steamtrain` package; `nfpm` packs
+neither this directory nor its output.
 
 ```sh
 uv run ml/fetch.py             # download the public datasets into ~/.cache/steamtrain-ml

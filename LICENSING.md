@@ -1,20 +1,25 @@
 # Licensing
 
-steamtrain ships as two program packages under two different licences, plus
-an optional data package under a third. This is deliberate, and worth
-understanding before you vendor, fork, or repackage it.
+steamtrain is two programs under two different licences, shipped together in
+one package, plus an optional data package under a third. This is deliberate,
+and worth understanding before you vendor, fork, or repackage it.
 
-| Package | Source | Licence |
+| Part | Source | Licence |
 | --- | --- | --- |
-| `steamtrain` (Core: CLI, rule engine, systemd units) | `src/`, `Cargo.toml`, `systemd/`, `install.sh`, `uninstall.sh`, `scripts/` | **MIT** |
-| `steamtrain-gui` (settings window) | `steamtrain_gui/` | **GPL-3.0-or-later** |
-| `steamtrain-data` (suggestion table) | built monthly by `ml/` from ProtonDB's report export | **ODbL 1.0** |
+| Core (`/usr/bin/steamtrain`: CLI and rule engine) | `src/`, `Cargo.toml`, `install.sh`, `uninstall.sh`, `scripts/` | **MIT** |
+| Settings window (`/usr/bin/steamtrain-gui`) | `steamtrain_gui/` | **GPL-3.0-or-later** |
+| `steamtrain-data` package (suggestion table) | built monthly by `ml/` from ProtonDB's report export | **ODbL 1.0** |
+
+The `steamtrain` package holds the first two, so as a whole it is
+`MIT AND GPL-3.0-or-later`, and it installs both licence texts in
+`/usr/share/doc/steamtrain`: `LICENSE` for the Core and `LICENSE.gui` for the
+window. Up to 0.7.1 they were two packages, `steamtrain` and `steamtrain-gui`.
 
 ## Why they differ
 
 The GUI links PyQt6, which is offered under GPLv3 or a commercial licence.
 Distributing a GPL-linked application means the combined work is distributed
-under the GPL, so `steamtrain-gui` is GPL-3.0-or-later.
+under the GPL, so the settings window is GPL-3.0-or-later.
 
 PySide6 would have been preferable — it is LGPL, and would have let the whole
 project stay permissive. It was rejected on availability: PySide6 is not in
@@ -38,13 +43,18 @@ distribution steamtrain targets.
 - **No GPL code may be linked into the Core.** The GUI reaches the Core by
   executing `/usr/bin/steamtrain`, never by importing it — and now cannot, the
   two being different languages. CI enforces that too. The boundary is a
-  licensing boundary as much as an architectural one.
-- **Installing the CLI does not pull in any GPL code**, or any Qt. That is the
-  main reason the two packages are separate rather than one.
+  licensing boundary as much as an architectural one, and sharing a package
+  does not move it: they are still two programs.
+- **The package installs both, so it brings the GPL window and Qt with it.**
+  Keeping those out of a CLI install was the reason for two packages; it was
+  given up for one download and no pair to keep in step. The Core alone is
+  still published with every release, as the tarball: the same static binary,
+  with the MIT licence and nothing else.
 
-MIT-licensed code is GPL-compatible, so combining the Core into the GPL-licensed
-GUI package is lawful; the combination is what carries the GPL, not the Core
-itself.
+MIT-licensed code is GPL-compatible, so shipping the Core in one package with
+the GPL-licensed window is lawful. The Core is still built from permissively
+licensed code only, so its source and its binary stay MIT wherever they are
+shipped.
 
 ## The suggestion data
 

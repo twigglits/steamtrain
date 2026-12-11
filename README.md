@@ -15,8 +15,9 @@ desktop environment, and hardware.
 
 Works across Ubuntu/Debian, Arch, and Fedora (and their derivatives) — anything
 with a Linux kernel. A single statically linked binary with **no runtime
-dependencies at all**, plus an optional settings window. Fully offline, and it
-only ever runs when you run it or while that window is open.
+dependencies at all**, and a settings window that ships with it in the same
+package. Fully offline, and it only ever runs when you run it or while that
+window is open.
 
 ## Why not just copy options from ProtonDB?
 
@@ -65,33 +66,36 @@ known to break games (e.g. it never forces `SDL_VIDEODRIVER=wayland`).
 
 ### From a package (recommended)
 
-Download the artifacts for your distribution from the
+Download the package for your distribution from the
 [latest release](https://github.com/twigglits/steamtrain/releases/latest):
 
 ```sh
-sudo apt install ./steamtrain_*_amd64.deb ./steamtrain-gui_*_all.deb       # Debian, Ubuntu
-sudo dnf install ./steamtrain-*.x86_64.rpm ./steamtrain-gui-*.noarch.rpm   # Fedora
+sudo apt install ./steamtrain_*_amd64.deb     # Debian, Ubuntu
+sudo dnf install ./steamtrain-*.x86_64.rpm    # Fedora
 ```
 
-x86_64 only, because Steam's Linux client is. `steamtrain-gui` is Python and
-ships a single artifact for every architecture, hence `all`/`noarch`.
+x86_64 only, because Steam's Linux client is.
 
-`steamtrain-gui` is the desktop interface — one settings window in your
-application menu, no tray icon and no background process. It is
-optional: drop that argument for a CLI-only install. It pins the core's exact
-version, so install the pair in one command rather than one after the other.
+That one package is everything: the `steamtrain` command and the desktop
+interface — one settings window in your application menu, no tray icon and no
+background process. Its only dependency is PyQt6 (`python3-pyqt6`), for the
+window; the command is statically linked, so there is no glibc floor.
 
-The packages are statically linked, so there is no glibc floor and no
-runtime dependency to satisfy. On Arch and other distributions without a
-package, install from source (below).
+Up to 0.7.1 the window was a separate `steamtrain-gui` package. Installing
+this one over that pair removes `steamtrain-gui` for you; there is nothing to
+uninstall first.
+
+For the command alone, without Qt, take `steamtrain-v*-linux-amd64.tar.gz` from
+the same release: it is the same binary and nothing else. On Arch and other
+distributions without a package, install from source (below).
 
 **Installing a package does nothing on its own.** It writes no files into your
 home directory, installs no service or timer, and schedules nothing. Open the
 settings window and press **Apply now**, or run `steamtrain apply`. Restart
 Steam to see applied options take effect in the UI.
 
-> Ubuntu 22.04 can install the CLI package but not `steamtrain-gui`: jammy has
-> no `python3-pyqt6`.
+> Ubuntu 22.04 cannot install the package: jammy has no `python3-pyqt6`. The
+> tarball's command works there.
 
 **Suggestions need the data package**, which is released monthly and
 separately, under `data-*` tags (the

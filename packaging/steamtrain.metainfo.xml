@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.twigglits.steamtrain</id>
   <metadata_license>MIT</metadata_license>
-  <project_license>GPL-3.0-or-later</project_license>
+  <project_license>GPL-3.0-or-later AND MIT</project_license>
   <name>steamtrain</name>
   <summary>Set hardware-appropriate Steam launch options</summary>
   <description>
