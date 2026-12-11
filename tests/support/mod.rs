@@ -27,6 +27,8 @@ pub fn fake_profile(vendor: &str) -> SystemProfile {
         has_gamemode: false,
         has_mangohud: false,
         has_gamescope: false,
+        has_prime_run: false,
+        has_taskset: false,
     }
 }
 

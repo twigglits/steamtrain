@@ -361,6 +361,38 @@ class SuggestRoundTripTest(unittest.TestCase):
         self.assertEqual(tiers, set(models.TIER_TEXT))
         self.assertEqual(tiers, set(models.TIER_TOOLTIP))
 
+    def test_a_wrapper_names_its_program_and_is_not_offered_without_it(self):
+        """The Core looks the program up on PATH, which here holds only
+        `steamtrain`, so GameMode counts as not installed until it is put there."""
+        try:
+            from steamtrain_gui import models
+        except ImportError:
+            self.skipTest("PyQt6 not installed")
+        from pathlib import Path
+
+        rows = {row.flag: row for row in
+                models.suggestion_rows_from_run(self.run_core("suggest"))}
+        gamemode = rows["gamemode"]
+        self.assertEqual("gamemoderun", gamemode.program)
+        self.assertTrue(gamemode.program_missing)
+        self.assertEqual(client.BLOCKED_NEEDS_PROGRAM, gamemode.blocked_by)
+        self.assertFalse(gamemode.acceptable)
+        self.assertEqual("Needs GameMode, which is not installed", gamemode.status_text)
+        self.assertIsNone(rows["skip_launcher"].program, "an argument runs no program")
+
+        run = self.run_core("accept", "200", "gamemode")
+        self.assertFalse(run.ok)
+        self.assertEqual([{"flag": "gamemode", "reason": client.BLOCKED_NEEDS_PROGRAM}],
+                         run.result["refused"])
+
+        helper = Path(self.bindir) / "gamemoderun"
+        helper.write_text('#!/bin/sh\nexec "$@"\n')
+        helper.chmod(0o755)
+        rows = {row.flag: row for row in
+                models.suggestion_rows_from_run(self.run_core("suggest"))}
+        self.assertFalse(rows["gamemode"].program_missing)
+        self.assertNotEqual(client.BLOCKED_NEEDS_PROGRAM, rows["gamemode"].blocked_by)
+
     def test_accept_then_remove_round_trips(self):
         run = self.run_core("accept", "200", "skip_launcher")
         self.assertTrue(run.ok, run.result)

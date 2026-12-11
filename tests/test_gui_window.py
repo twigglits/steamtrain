@@ -296,15 +296,24 @@ if __name__ == "__main__":
 
 def suggestion(appid="100", flag="skip_launcher", tier="likely", token="--launcher-skip",
                source="table", accepted=False, blocked_by=None, mod=None, works_with=None,
-               used=41, reports=58, game_updated=False):
+               used=41, reports=58, game_updated=False, requires=None):
     record = {"kind": "suggestion", "appid": appid, "flag": flag, "tier": tier,
               "source": source, "token": token, "accepted": accepted,
               "blocked_by": blocked_by, "mod": mod, "game_updated": game_updated,
+              "requires": requires,
               "evidence": {"used": used, "reports": reports, "scope": "nvidia",
                            "since": "2024-11"}}
     if works_with is not None:
         record["works_with"] = works_with
     return record
+
+
+def mangohud(installed, **fields):
+    """A `mangohud` suggestion, as the Core reports it with MangoHud there or not."""
+    if not installed:
+        fields.setdefault("blocked_by", "needs-program")
+    return suggestion(flag="mangohud", tier="popular", token="mangohud",
+                      requires={"program": "mangohud", "installed": installed}, **fields)
 
 
 def suggest_result(status="ok", **fields):
@@ -369,6 +378,64 @@ class SuggestionRowsTest(unittest.TestCase):
         row = self.rows(suggestion(tier="someday", blocked_by="gate-moon"))[0]
         self.assertEqual("someday", row.kind_text)
         self.assertIn("gate-moon", row.status_text)
+
+    def test_an_option_that_runs_a_program_says_which_and_that_it_is_there(self):
+        row = self.rows(mangohud(installed=True))[0]
+        self.assertTrue(row.acceptable)
+        self.assertEqual("Available", row.status_text)
+        for tip in (row.status_tooltip, row.program_tooltip):
+            self.assertIn("“mangohud” in the launch options runs the game through MangoHud",
+                          tip)
+            self.assertIn("MangoHud is installed", tip)
+
+    def test_an_option_whose_program_is_missing_is_not_offered_and_says_what_to_install(self):
+        row = self.rows(mangohud(installed=False))[0]
+        self.assertFalse(row.acceptable)
+        self.assertEqual("Needs MangoHud, which is not installed", row.status_text)
+        self.assertIn("MangoHud is not installed", row.status_tooltip)
+        self.assertIn("cannot start it through one that is missing", row.status_tooltip)
+        self.assertIn("Install the “mangohud” package, then press Check again",
+                      row.status_tooltip)
+
+    def test_an_accepted_option_whose_program_is_missing_is_not_written(self):
+        row = self.rows(mangohud(installed=False, accepted=True))[0]
+        self.assertTrue(row.withheld)
+        self.assertEqual("Accepted, but not written: MangoHud is not installed",
+                         row.status_text)
+        self.assertIn("leaves this option out of the launch options", row.status_tooltip)
+        self.assertNotIn("still writes", row.status_tooltip)
+        self.assertIn("the next apply writes it", row.status_tooltip)
+        # left out for the missing program, whatever reason the Core names first
+        gated = self.rows(mangohud(installed=False, accepted=True,
+                                   blocked_by="gate-vendor"))[0]
+        self.assertTrue(gated.withheld)
+        self.assertIn("not written", gated.status_text)
+
+    def test_options_that_run_no_program_need_nothing_installed(self):
+        row = self.rows(suggestion())[0]
+        self.assertIsNone(row.program)
+        self.assertEqual("", row.program_tooltip)
+        self.assertFalse(row.withheld)
+        self.assertEqual([], models.helper_notes([row]))
+
+    def test_every_helper_has_a_name_what_it_does_and_what_to_install(self):
+        for program, (name, what, source) in models.HELPERS.items():
+            with self.subTest(program=program):
+                self.assertTrue(name and what and source)
+                note = models.HelperNote(program, False)
+                self.assertIn(program, note.text)
+                self.assertIn("Not installed", note.text)
+                self.assertIn(source, note.text)
+                self.assertIn("Installed.", models.HelperNote(program, True).text)
+
+    def test_a_program_this_version_does_not_know_goes_by_its_own_name(self):
+        row = self.rows(suggestion(flag="zink", token="zink-run", blocked_by="needs-program",
+                                   requires={"program": "zink-run", "installed": False}))[0]
+        self.assertEqual("Needs zink-run, which is not installed", row.status_text)
+        self.assertIn("zink-run", models.helper_notes([row])[0].text)
+        # and a Core that names no program still gets words, not a blank
+        bare = self.rows(suggestion(blocked_by="needs-program"))[0]
+        self.assertEqual("Needs a program that is not installed", bare.status_text)
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt6 not installed")
@@ -485,6 +552,55 @@ class SuggestionsWindowTest(unittest.TestCase):
         self.assertIn("skip_launcher was not accepted: Conflicts with a better match",
                       win.banner.text())
         self.assertIn("Accepted skip_launcher, gamemode", win.banner.text())
+
+    def test_helper_programs_are_explained_even_while_their_rows_are_hidden(self):
+        win = self.make()
+        win.check_suggestions()
+        self.finish(win, run_with(game(), suggestion(), suggest_result()))
+        self.assertTrue(win.suggestions.helpers.isHidden(), "no option needs a program")
+
+        win.check_suggestions()
+        self.finish(win, run_with(
+            game(),
+            suggestion(),
+            suggestion(flag="gamemode", tier="popular", token="gamemoderun",
+                       requires={"program": "gamemoderun", "installed": True}),
+            mangohud(installed=False),
+            suggest_result()))
+        panel = win.suggestions
+        self.assertEqual(["--launcher-skip", "gamemoderun"],
+                         [panel.model.row(i).token for i in range(panel.model.rowCount())],
+                         "the mangohud row is hidden: it is not offered")
+        self.assertFalse(panel.helpers.isHidden())
+        legend = panel.helpers.accessibleName()
+        self.assertIn("gamemoderun runs GameMode", legend)
+        self.assertIn("Installed.", legend)
+        self.assertIn("mangohud runs MangoHud", legend)
+        self.assertIn("Not installed, so steamtrain neither offers nor writes it. "
+                      "Install the “mangohud” package, then press Check again.", legend)
+        self.assertIn("<code>mangohud</code>", panel.helpers.text())
+
+
+        # once MangoHud is installed, Check again offers it
+        win.check_suggestions()
+        self.finish(win, run_with(game(), mangohud(installed=True), suggest_result()))
+        self.assertEqual(1, panel.model.rowCount())
+        self.assertIn("mangohud runs MangoHud", panel.helpers.accessibleName())
+        self.assertNotIn("Not installed", panel.helpers.accessibleName())
+
+    def test_an_accepted_option_waiting_for_its_program_is_called_out(self):
+        win = self.make()
+        win.check_suggestions()
+        self.finish(win, run_with(game(), mangohud(installed=False, accepted=True),
+                                  suggest_result()))
+        summary = win.suggestions.summary.text()
+        self.assertIn("1 accepted option is left out of the launch options until "
+                      "MangoHud is installed", summary)
+        self.assertNotIn("still writes", summary)
+        self.assertEqual(1, win.suggestions.model.rowCount(), "an accepted row always shows")
+        win.suggestions.table.selectAll()
+        self.assertFalse(win.suggestions.accept_button.isEnabled())
+        self.assertTrue(win.suggestions.remove_button.isEnabled())
 
     def test_an_updated_game_is_summarised(self):
         win = self.make()

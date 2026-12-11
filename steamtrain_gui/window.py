@@ -7,6 +7,8 @@ check without a terminal: the window is open, or it is not. Close it and
 nothing of steamtrain is left running.
 """
 
+from html import escape
+
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
@@ -178,6 +180,11 @@ def _plural(count, word):
     return f"{count} {word}{'' if count == 1 else 's'}"
 
 
+def _listed(names):
+    """'A', 'A and B', 'A, B and C'."""
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
 class SuggestionsPanel(QWidget):
     """Launch options other players use for each game, and accepting them.
 
@@ -206,6 +213,19 @@ class SuggestionsPanel(QWidget):
             "What steamtrain detected on this computer and uses to pick and fill "
             "in suggestions.")
         layout.addWidget(self.machine)
+
+        # What the listed options need installed, and which word in the
+        # launch options stands for which program. Shown whenever an option
+        # needs one, also while its row is hidden, because a missing program
+        # is the one reason the user can do something about.
+        self.helpers = QLabel("")
+        self.helpers.setWordWrap(True)
+        self.helpers.setTextFormat(Qt.TextFormat.RichText)
+        self.helpers.setFrameShape(QFrame.Shape.StyledPanel)
+        self.helpers.setContentsMargins(8, 6, 8, 6)
+        self.helpers.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.helpers.hide()
+        layout.addWidget(self.helpers)
 
         self.show_blocked = QCheckBox("Also show options that don't apply here, with the reason")
         self.show_blocked.toggled.connect(self._on_show_blocked)
@@ -293,6 +313,7 @@ class SuggestionsPanel(QWidget):
         status = data.get("status")
         local = result.get("local") or {}
         self.machine.setText(self._describe_machine(result.get("gpu_key"), local))
+        self._show_helpers(models.helper_notes(self.model.all_rows))
         if status not in (client.DATA_OK, client.DATA_STALE):
             self.summary.setText(models.DATA_STATUS_TEXT.get(
                 status, f"No suggestions (steamtrain reported {status!r})."))
@@ -316,12 +337,36 @@ class SuggestionsPanel(QWidget):
             text += (f"\nℹ  {_plural(len(updated), 'accepted option')} "
                      f"{'is' if len(updated) == 1 else 'are'} for a game that has "
                      "updated since. Accept again to keep, or remove.")
-        stale = self.model.stale_accepted()
+        stale = [row for row in self.model.stale_accepted() if not row.withheld]
         if stale:
             text += (f"\n⚠  {_plural(len(stale), 'accepted option')} no longer "
                      "apply on this computer. steamtrain still writes them; see "
                      "Status, and remove them if you no longer want them.")
+        withheld = [row for row in self.model.stale_accepted() if row.withheld]
+        if withheld:
+            names = sorted({models.helper_name(row.program) for row in withheld})
+            text += (f"\n⚠  {_plural(len(withheld), 'accepted option')} "
+                     f"{'is' if len(withheld) == 1 else 'are'} left out of the "
+                     f"launch options until {_listed(names)} "
+                     f"{'is' if len(names) == 1 else 'are'} installed.")
         self.summary.setText(text)
+
+    def _show_helpers(self, notes):
+        """The legend: one line per helper program the options need."""
+        if not notes:
+            self.helpers.clear()
+            self.helpers.hide()
+            return
+        intro = ("Some launch options start with the name of a helper program "
+                 "and run the game through it. steamtrain only offers one "
+                 f"whose program is installed: {models.WHY_INSTALLED}.")
+        lines = [escape(intro)] + [
+            f"{note.mark}&nbsp; <b><code>{escape(note.program)}</code></b> "
+            f"{escape(note.sentence)}" for note in notes]
+        self.helpers.setText("<br>".join(lines))
+        # read out as written, without the markup
+        self.helpers.setAccessibleName(" ".join([intro] + [note.text for note in notes]))
+        self.helpers.show()
 
     @staticmethod
     def _describe_machine(gpu_key, local):

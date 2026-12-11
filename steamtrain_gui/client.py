@@ -42,6 +42,11 @@ SOURCE_ACCEPTED = "accepted"
 # builds that would act on the option.
 BLOCKED_PROTON_IGNORES = "proton-ignores"
 
+# The blocked reason for an option that runs the game through a program that
+# is not installed. Every option that runs one carries `requires`: the
+# `program`, and whether it is `installed`.
+BLOCKED_NEEDS_PROGRAM = "needs-program"
+
 DATA_OK = "ok"
 DATA_MISSING = "missing"
 DATA_STALE = "stale"

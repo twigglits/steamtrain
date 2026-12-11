@@ -63,6 +63,25 @@ fn fixture_data(through: &str) -> Value {
     })
 }
 
+/// The fixture machine: AMD, with gamescope and taskset installed but neither
+/// GameMode nor MangoHud, so a wrapper is blocked for a missing program only
+/// in the tests that are about that.
+fn machine() -> FakeProbe {
+    FakeProbe::with_vendor("amd")
+        .with_program("gamescope")
+        .with_program("taskset")
+}
+
+fn cli() -> Cli {
+    cli_with(machine())
+}
+
+fn cli_with(probe: FakeProbe) -> Cli {
+    let mut cli = Cli::new("amd");
+    cli.probe = probe;
+    cli
+}
+
 struct Fixture {
     _tmp: tempfile::TempDir,
     root: PathBuf,
@@ -115,7 +134,7 @@ impl Fixture {
     }
 
     fn run(&self, command: &[&str]) -> support::Run {
-        self.run_with(&Cli::new("amd"), command)
+        self.run_with(&cli(), command)
     }
 
     fn run_with(&self, cli: &Cli, command: &[&str]) -> support::Run {
@@ -453,10 +472,11 @@ fn every_suggest_and_accept_stream_ends_in_one_result() {
 #[test]
 fn local_detection_fills_display_and_core_placeholders() {
     let fixture = Fixture::new();
-    let mut cli = Cli::new("amd");
-    cli.probe = FakeProbe::with_vendor("amd")
-        .with_display(2560, 1440, 144)
-        .with_cpu("12th Gen Intel(R) Core(TM) i7-12700K", Some("0-15"));
+    let cli = cli_with(
+        machine()
+            .with_display(2560, 1440, 144)
+            .with_cpu("12th Gen Intel(R) Core(TM) i7-12700K", Some("0-15")),
+    );
     let run = fixture.run_with(&cli, &["suggest", "--json", "--appid", "100"]);
 
     let result = run.result();
@@ -549,6 +569,171 @@ fn cold_start_uses_the_engine_and_cpu_found_locally() {
     assert_eq!(
         cold["openssl_cap"]["token"],
         "OPENSSL_ia32cap=\"~0x20000000\""
+    );
+}
+
+/// The fixture data plus a `mangohud` suggestion for game 100.
+fn with_mangohud(fixture: &Fixture) {
+    extend_data(
+        fixture,
+        json!({"mangohud": {"kind": "pref", "position": "wrap", "token": "mangohud", "conflicts": [], "gate": {}}}),
+        json!([{"flag": "mangohud", "tier": "popular", "p": 0.3, "used": 4, "reports": 58, "since": "2024-11", "token": "mangohud"}]),
+    );
+}
+
+fn proposed(fixture: &Fixture, cli: &Cli, appid: &str) -> String {
+    let scan = fixture.run_with(cli, &["scan", "--json"]);
+    let change = scan
+        .of_kind("change")
+        .into_iter()
+        .find(|c| c["appid"] == appid)
+        .unwrap();
+    change["proposed"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_wrapper_is_offered_only_when_its_program_is_installed() {
+    let fixture = Fixture::new();
+    with_mangohud(&fixture);
+
+    // MangoHud is not installed: the option is reported, never offered
+    let run = fixture.run(&["suggest", "--json", "--appid", "100"]);
+    let s = by_flag(&run.of_kind("suggestion"), "100");
+    assert_eq!(s["mangohud"]["blocked_by"], "needs-program");
+    assert_eq!(
+        s["mangohud"]["requires"],
+        json!({"program": "mangohud", "installed": false})
+    );
+    assert_eq!(s["gamemode"]["blocked_by"], "needs-program");
+    assert_eq!(s["gamemode"]["requires"]["program"], "gamemoderun");
+    // a wrapper whose program is there says so, whatever else blocks it
+    assert_eq!(s["gamescope"]["blocked_by"], "needs-local-value");
+    assert_eq!(
+        s["gamescope"]["requires"],
+        json!({"program": "gamescope", "installed": true})
+    );
+    // environment and argument options run nothing of their own
+    assert_eq!(s["skip_launcher"]["requires"], Value::Null);
+    assert_eq!(s["nvapi"]["requires"], Value::Null);
+
+    let human = fixture.run(&["suggest", "--appid", "100"]);
+    assert!(
+        human
+            .out
+            .contains("[needs-program: mangohud is not installed]"),
+        "{}",
+        human.out
+    );
+
+    let accept = fixture.run(&["accept", "100", "mangohud", "--json"]);
+    assert_eq!(accept.code, 1);
+    assert_eq!(
+        accept.result()["refused"],
+        json!([{"flag": "mangohud", "reason": "needs-program"}])
+    );
+    assert!(config_json(&fixture.config).get("accepted").is_none());
+
+    // installed: offered, accepted and written
+    let installed = cli_with(machine().with_program("mangohud"));
+    let run = fixture.run_with(&installed, &["suggest", "--json", "--appid", "100"]);
+    let s = by_flag(&run.of_kind("suggestion"), "100");
+    assert_eq!(s["mangohud"]["blocked_by"], Value::Null);
+    assert_eq!(
+        s["mangohud"]["requires"],
+        json!({"program": "mangohud", "installed": true})
+    );
+    let accept = fixture.run_with(&installed, &["accept", "100", "mangohud", "--json"]);
+    assert_eq!(accept.code, 0, "{}", accept.out);
+    assert_eq!(proposed(&fixture, &installed, "100"), "mangohud %command%");
+}
+
+#[test]
+fn a_missing_program_is_the_reason_given_before_any_other() {
+    let fixture = Fixture::new();
+    with_mangohud(&fixture);
+    // set by hand, as someone following a ProtonDB report would
+    set_options(&fixture.user, "100", "mangohud %command%");
+    let nothing_installed = Cli::new("amd");
+    let run = fixture.run_with(&nothing_installed, &["suggest", "--json", "--appid", "100"]);
+
+    let s = by_flag(&run.of_kind("suggestion"), "100");
+    assert_eq!(
+        s["mangohud"]["blocked_by"], "needs-program",
+        "not already-set: this is why the game does not start"
+    );
+    assert_eq!(
+        s["gamescope"]["blocked_by"], "needs-program",
+        "before the display values it would also need"
+    );
+    assert_eq!(s["cpu_affinity"]["blocked_by"], "needs-program");
+    let accept = fixture.run_with(
+        &nothing_installed,
+        &["accept", "100", "gamescope", "--json"],
+    );
+    assert_eq!(
+        accept.result()["refused"],
+        json!([{"flag": "gamescope", "reason": "needs-program"}])
+    );
+}
+
+#[test]
+fn an_accepted_wrapper_is_left_out_while_its_program_is_missing() {
+    let fixture = Fixture::new();
+    with_mangohud(&fixture);
+    let data = fixture.data.display().to_string();
+    let installed = cli_with(machine().with_program("mangohud"));
+    assert_eq!(
+        fixture
+            .run_with(
+                &installed,
+                &["accept", "100", "mangohud", "skip_launcher", "--json"]
+            )
+            .code,
+        0
+    );
+    assert_eq!(
+        proposed(&fixture, &installed, "100"),
+        "mangohud %command% --launcher-skip"
+    );
+    let doctor = fixture.run_with(&installed, &["doctor", "--json", "--data", &data]);
+    assert_eq!(doctor.code, 0, "{}", doctor.out);
+
+    // MangoHud is uninstalled: Steam could not start the game through it, so
+    // it is no longer written, and the rest of the options still are
+    let missing = cli();
+    assert_eq!(
+        proposed(&fixture, &missing, "100"),
+        "%command% --launcher-skip"
+    );
+    let run = fixture.run_with(&missing, &["suggest", "--json", "--appid", "100"]);
+    let s = by_flag(&run.of_kind("suggestion"), "100");
+    assert_eq!(s["mangohud"]["accepted"], true);
+    assert_eq!(s["mangohud"]["blocked_by"], "needs-program");
+    assert_eq!(s["mangohud"]["requires"]["installed"], false);
+    assert_eq!(s["skip_launcher"]["blocked_by"], Value::Null);
+
+    let doctor = fixture.run_with(&missing, &["doctor", "--json", "--data", &data]);
+    assert_eq!(doctor.code, 2);
+    let findings = doctor.of_kind("finding");
+    assert_eq!(findings.len(), 1, "{}", doctor.out);
+    assert_eq!(findings[0]["code"], "accepted-not-applying");
+    assert_eq!(findings[0]["flag"], "mangohud");
+    assert_eq!(findings[0]["blocked_by"], "needs-program");
+    let message = findings[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("leaves it out of the launch options until `mangohud` is installed"),
+        "{message}"
+    );
+    assert!(!message.contains("still writes"), "{message}");
+
+    // it stays accepted, so installing MangoHud again brings it back
+    assert_eq!(
+        config_json(&fixture.config)["accepted"]["100"][0]["flag"],
+        "mangohud"
+    );
+    assert_eq!(
+        proposed(&fixture, &installed, "100"),
+        "mangohud %command% --launcher-skip"
     );
 }
 

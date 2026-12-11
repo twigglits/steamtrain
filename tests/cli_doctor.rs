@@ -29,12 +29,27 @@ fn cli_seeing(home: &Path, packaged_bin: PathBuf) -> Cli {
     cli
 }
 
+/// `steamtrain doctor ARGS` with the config under `home`. Without `--config`
+/// doctor checks the accepted suggestions in the real `~/.config/steamtrain`,
+/// and the result would depend on the machine running the test.
+fn doctor(cli: &Cli, home: &Path, args: &[&str]) -> support::Run {
+    let config = home.join("config.json").display().to_string();
+    let mut argv = vec!["doctor"];
+    argv.extend_from_slice(args);
+    argv.extend_from_slice(&["--config", &config]);
+    cli.run(&argv, "")
+}
+
 // ----------------------------------------------------------------- doctor
 
 #[test]
 fn a_clean_machine_reports_no_problems() {
     let tmp = tempfile::tempdir().unwrap();
-    let run = cli_seeing(tmp.path(), packaged(tmp.path())).run(&["doctor"], "");
+    let run = doctor(
+        &cli_seeing(tmp.path(), packaged(tmp.path())),
+        tmp.path(),
+        &[],
+    );
 
     assert_eq!(run.code, 0);
     assert!(run.out.contains("No problems found."), "got {}", run.out);
@@ -44,7 +59,11 @@ fn a_clean_machine_reports_no_problems() {
 fn findings_exit_two_and_name_every_path() {
     let tmp = tempfile::tempdir().unwrap();
     legacy_install(tmp.path());
-    let run = cli_seeing(tmp.path(), packaged(tmp.path())).run(&["doctor"], "");
+    let run = doctor(
+        &cli_seeing(tmp.path(), packaged(tmp.path())),
+        tmp.path(),
+        &[],
+    );
 
     assert_eq!(run.code, 2);
     assert!(run.out.contains("PROBLEM:"), "got {}", run.out);
@@ -64,7 +83,11 @@ fn findings_exit_two_and_name_every_path() {
 fn fix_removes_the_legacy_install_and_exits_zero() {
     let tmp = tempfile::tempdir().unwrap();
     legacy_install(tmp.path());
-    let run = cli_seeing(tmp.path(), packaged(tmp.path())).run(&["doctor", "--fix"], "");
+    let run = doctor(
+        &cli_seeing(tmp.path(), packaged(tmp.path())),
+        tmp.path(),
+        &["--fix"],
+    );
 
     assert_eq!(run.code, 0);
     assert!(
@@ -81,8 +104,11 @@ fn fix_removes_the_legacy_install_and_exits_zero() {
 fn a_dry_run_fix_exits_two_and_removes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     legacy_install(tmp.path());
-    let run =
-        cli_seeing(tmp.path(), packaged(tmp.path())).run(&["doctor", "--fix", "--dry-run"], "");
+    let run = doctor(
+        &cli_seeing(tmp.path(), packaged(tmp.path())),
+        tmp.path(),
+        &["--fix", "--dry-run"],
+    );
 
     assert_eq!(run.code, 2);
     assert!(run.out.contains("would remove"), "got {}", run.out);
@@ -100,7 +126,11 @@ fn force_reports_without_a_packaged_install() {
     // package exists to shadow it.
     let tmp = tempfile::tempdir().unwrap();
     legacy_install(tmp.path());
-    let run = cli_seeing(tmp.path(), tmp.path().join("absent")).run(&["doctor", "--force"], "");
+    let run = doctor(
+        &cli_seeing(tmp.path(), tmp.path().join("absent")),
+        tmp.path(),
+        &["--force"],
+    );
 
     assert_eq!(run.code, 2);
     assert!(run.out.contains("PROBLEM:"), "got {}", run.out);
@@ -110,7 +140,11 @@ fn force_reports_without_a_packaged_install() {
 fn doctor_json_emits_findings_and_a_result() {
     let tmp = tempfile::tempdir().unwrap();
     legacy_install(tmp.path());
-    let run = cli_seeing(tmp.path(), packaged(tmp.path())).run(&["doctor", "--json"], "");
+    let run = doctor(
+        &cli_seeing(tmp.path(), packaged(tmp.path())),
+        tmp.path(),
+        &["--json"],
+    );
 
     assert_eq!(run.code, 2);
     let findings = run.of_kind("finding");
@@ -129,7 +163,11 @@ fn doctor_json_emits_findings_and_a_result() {
 fn doctor_fix_json_reports_what_it_removed() {
     let tmp = tempfile::tempdir().unwrap();
     legacy_install(tmp.path());
-    let run = cli_seeing(tmp.path(), packaged(tmp.path())).run(&["doctor", "--fix", "--json"], "");
+    let run = doctor(
+        &cli_seeing(tmp.path(), packaged(tmp.path())),
+        tmp.path(),
+        &["--fix", "--json"],
+    );
 
     assert_eq!(run.code, 0);
     let result = run.result();
@@ -143,7 +181,11 @@ fn doctor_fix_json_reports_what_it_removed() {
 #[test]
 fn doctor_json_on_a_clean_machine_still_ends_with_a_result() {
     let tmp = tempfile::tempdir().unwrap();
-    let run = cli_seeing(tmp.path(), packaged(tmp.path())).run(&["doctor", "--json"], "");
+    let run = doctor(
+        &cli_seeing(tmp.path(), packaged(tmp.path())),
+        tmp.path(),
+        &["--json"],
+    );
 
     assert_eq!(run.code, 0);
     let result = run.result();

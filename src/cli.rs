@@ -1158,6 +1158,7 @@ fn blocked_words(blocked: BlockedBy) -> &'static str {
         BlockedBy::AlreadySet => "it is already in the launch options",
         BlockedBy::Conflict => "it conflicts with another option",
         BlockedBy::NeedsLocalValue => "a value it needs was not detected",
+        BlockedBy::NeedsProgram => "the program it runs the game through is not installed",
         BlockedBy::UnknownFlag => "the suggestion data no longer knows it",
         BlockedBy::AntiCheat => "it hooks a mod into a game with anti-cheat",
     }
@@ -1226,11 +1227,22 @@ fn accepted_findings(args: &DoctorArgs, deps: &Deps, err: &mut dyn Write) -> Vec
                     .unwrap_or_default(),
                 _ => String::new(),
             };
+            // Every accepted option is still written, except a wrapper whose
+            // program is missing (`rules::compose`), whatever else blocks it.
+            let outcome = match &s.requires {
+                Some(r) if !r.installed => format!(
+                    "steamtrain leaves it out of the launch options until `{}` is \
+                     installed, because Steam could not start the game through it; \
+                     install it, or remove the option",
+                    r.program
+                ),
+                _ => "steamtrain still writes it; remove it".to_string(),
+            };
             findings.push(Finding {
                 code: Guardrail::AcceptedNotApplying,
                 message: format!(
                     "{}: the accepted option {} (`{}`) no longer applies: {}{hint}. \
-                     steamtrain still writes it; remove it with `steamtrain accept {} {} --remove`",
+                     {outcome} with `steamtrain accept {} {} --remove`",
                     e.game.name,
                     s.entry.flag,
                     s.entry.token,
@@ -1416,6 +1428,21 @@ fn evidence(entry: &suggest::Entry, gpu_key: &str) -> String {
         "{} of {} {gpu_key} reports{since}",
         entry.used, entry.reports
     )
+}
+
+/// The program a suggestion's token runs the game through and whether it is
+/// installed, for its record; null for a token that needs nothing installed.
+fn requires_fields(requires: Option<&suggest::Requires>) -> Value {
+    let Some(requires) = requires else {
+        return Value::Null;
+    };
+    let mut map = Map::new();
+    map.insert(
+        "program".to_string(),
+        Value::from(requires.program.as_str()),
+    );
+    map.insert("installed".to_string(), Value::from(requires.installed));
+    Value::Object(map)
 }
 
 /// What local detection found, for the `suggest` result record.
@@ -1765,10 +1792,19 @@ fn cmd_suggest(args: &SuggestArgs, io: &mut Io, deps: &Deps) -> Result<i32, CliE
                         .set("accepted", s.accepted)
                         .set("game_updated", s.game_updated)
                         .set("blocked_by", s.blocked_by.map(|b| b.as_str()))
-                        .set("works_with", works_with.clone()),
+                        .set("works_with", works_with.clone())
+                        .set("requires", requires_fields(s.requires.as_ref())),
                 );
             } else {
                 let note = match (s.blocked_by, s.accepted) {
+                    (Some(BlockedBy::NeedsProgram), _) => match &s.requires {
+                        Some(r) => format!(
+                            "  [{}: {} is not installed]",
+                            BlockedBy::NeedsProgram.as_str(),
+                            r.program
+                        ),
+                        None => format!("  [{}]", BlockedBy::NeedsProgram.as_str()),
+                    },
                     (Some(b), _) => match works_with.as_deref() {
                         Some([first, ..]) => format!("  [{}; works with {first}]", b.as_str()),
                         _ => format!("  [{}]", b.as_str()),

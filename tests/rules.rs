@@ -326,6 +326,7 @@ fn accepted(items: serde_json::Value) -> Config {
 fn accepted_suggestions_compose_in_shell_order() {
     let mut profile = fake_profile("nvidia");
     profile.has_gamemode = true;
+    profile.has_prime_run = true;
     let config = accepted(serde_json::json!([
         {"flag": "launcher", "position": "arg", "token": "--launcher-skip"},
         {"flag": "nvapi_off", "position": "env", "token": "PROTON_ENABLE_NVAPI=0"},
@@ -342,6 +343,33 @@ fn accepted_suggestions_compose_in_shell_order() {
         opts,
         "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1 PROTON_ENABLE_NVAPI=0 \
          WINEDLLOVERRIDES=\"d3d11=n;dxgi=n,b\" prime-run gamemoderun %command% --launcher-skip"
+    );
+}
+
+#[test]
+fn an_accepted_wrapper_is_written_only_while_its_program_is_installed() {
+    let config = accepted(serde_json::json!([
+        {"flag": "mangohud", "position": "wrap", "token": "mangohud"},
+        {"flag": "gamescope", "position": "wrap", "token": "gamescope -f -W 2560 -H 1440 -r 144 --"},
+        {"flag": "dx11", "position": "arg", "token": "-dx11"},
+    ]));
+    let game = fake_game("100", Runtime::Proton);
+    let mut profile = fake_profile("amd");
+
+    // neither program is installed: Steam could not start the game through
+    // them, so only the argument is written
+    let opts = rules::build_options(&game, &profile, &config).unwrap();
+    assert_eq!(opts, "%command% -dx11");
+
+    profile.has_mangohud = true;
+    let opts = rules::build_options(&game, &profile, &config).unwrap();
+    assert_eq!(opts, "mangohud %command% -dx11");
+
+    profile.has_gamescope = true;
+    let opts = rules::build_options(&game, &profile, &config).unwrap();
+    assert_eq!(
+        opts,
+        "gamescope -f -W 2560 -H 1440 -r 144 -- mangohud %command% -dx11"
     );
 }
 

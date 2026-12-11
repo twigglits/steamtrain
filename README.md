@@ -232,20 +232,29 @@ and each game's files: the monitor's native resolution and refresh rate fill
 in gamescope's `-W -H -r`, the P-cores (or an X3D's V-cache cores) fill
 `taskset`, and the CPU class, GPU series, game engine, Proton version and any
 anti-cheat inform guesses for games with no reports. Mod-loader DLL hooks are
-never offered for a game that ships anti-cheat. Options that cannot help this
+never offered for a game that ships anti-cheat. An option that runs the game
+through a helper program (`mangohud`, `gamemoderun`, `gamescope`, `prime-run`,
+`taskset`) is offered only when that program is installed: Steam starts the
+game through every such program in its launch options, so `mangohud %command%`
+without MangoHud is a game that does not start. Options that cannot help this
 game are shown with the reason: a `-dx12` for a game with no Direct3D 12
 renderer, a fix the game's Proton (or Steam) already applies, or a `PROTON_*`
 setting the game's Proton version never reads (many reports use settings from
 GE-Proton that official Proton ignores; steamtrain names an installed Proton
 that would use it, and leaves choosing one to you in Steam).
 
-In the window, the **Suggestions** tab shows the same list. Select options and
+In the window, the **Suggestions** tab shows the same list. Above it, a legend
+names each helper program the options need, what it does, and whether it is
+installed (and if not, what to install). Select options and
 press **Accept selected**; the Launch options tab then shows what would be
 written, and the next apply writes it. An accepted option that later stops
 applying (new hardware, another Proton version) is kept and marked, and
 `steamtrain doctor` lists it, until you remove it. When a game updates after
 you accepted an option for it, the option is marked too, since the update may
-have fixed what it was for; accept it again to keep it, or remove it.
+have fixed what it was for; accept it again to keep it, or remove it. An
+accepted option whose helper program is no longer installed is the one kind
+steamtrain stops writing, so the game keeps starting; it is written again once
+the program is back.
 `steamtrain accept` records the ones you choose in `config.json`, with the
 game's build, and the next `apply` writes them in shell order: environment,
 wrappers, `%command%`, arguments. The table ships separately, under the ODbL,
